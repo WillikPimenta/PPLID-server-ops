@@ -231,6 +231,7 @@ class Manager:
         directory.mkdir(parents=True)
         slot = {"sha": sha, "shaFull": full_sha, "release": str(release), "slot": name,
                 "instanceId": instance, "environment": self.config.environment, **ports,
+                "threads": self.config.backend_threads,
                 "createdAt": utc(), "stopFile": str(directory / "stop"),
                 "shaFile": str(directory / "deployed.json"),
                 "trafficFile": str(self.config.directory / "traffic.json"),

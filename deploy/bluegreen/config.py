@@ -43,6 +43,9 @@ class Config:
         self.admin_port = port(self.bg["adminPort"])
         self.bind = root.get("bindHost", "127.0.0.1")
         ipaddress.IPv4Address(self.bind)
+        self.backend_threads = self.bg.get("backendThreads", 16)
+        if type(self.backend_threads) is not int or not 1 <= self.backend_threads <= 256:
+            raise ValueError("backendThreads must be an integer between 1 and 256")
         self.slots = self.bg["slots"]
         if set(self.slots) != {"A", "B"}:
             raise ValueError("Exactly slots A and B are required")

@@ -6,13 +6,15 @@ import socket
 import threading
 import time
 
+import pytest
 import requests
 from waitress import create_server
 
 from deploy.bluegreen.slot_worker import HealthTaskDispatcher, WebApplication
 
 
-def test_reserved_health_avoids_business_queue_and_reclassifies_pipelined_requests(tmp_path):
+@pytest.mark.parametrize("business_threads", [16, 24])
+def test_reserved_health_avoids_business_queue_and_reclassifies_pipelined_requests(tmp_path, business_threads):
     release = threading.Event()
     entered = threading.Event()
     lock = threading.Lock()
@@ -26,7 +28,7 @@ def test_reserved_health_avoids_business_queue_and_reclassifies_pipelined_reques
             executed.append(path)
             if path == '/hold':
                 running += 1
-                if running == 16:
+                if running == business_threads:
                     entered.set()
         if path == '/hold':
             assert release.wait(10), 'test did not release controlled business requests'
@@ -39,12 +41,12 @@ def test_reserved_health_avoids_business_queue_and_reclassifies_pipelined_reques
     ready.set()
     spec = {'instanceId': 'synthetic', 'sha': 'synthetic', 'slot': 'A', 'trafficFile': str(traffic)}
     wrapped = WebApplication(app, spec, ready, draining, lambda: None)
-    server = create_server(wrapped, host='127.0.0.1', port=0, threads=16, connection_limit=256, map={})
+    server = create_server(wrapped, host='127.0.0.1', port=0, threads=business_threads, connection_limit=256, map={})
     dispatcher = HealthTaskDispatcher(server.task_dispatcher)
     server.task_dispatcher = dispatcher
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
-    pool = ThreadPoolExecutor(max_workers=17)
+    pool = ThreadPoolExecutor(max_workers=business_threads + 1)
     pipelined = None
     base = f'http://127.0.0.1:{server.effective_port}'
     def business(path):
@@ -63,7 +65,7 @@ def test_reserved_health_avoids_business_queue_and_reclassifies_pipelined_reques
             assert time.monotonic() < deadline, 'business request was not held in its own queue'
             time.sleep(.01)
     try:
-        futures = [pool.submit(business, '/hold') for _ in range(16)]
+        futures = [pool.submit(business, '/hold') for _ in range(business_threads)]
         assert entered.wait(5)
         futures.append(pool.submit(business, '/queued'))
         queued_at_least(1)
@@ -85,7 +87,7 @@ def test_reserved_health_avoids_business_queue_and_reclassifies_pipelined_reques
         queued_at_least(2)
         assert '/pipelined-business' not in executed
         assert probe.head(base + '/__pplid/ready', timeout=1).status_code == 200
-        assert len(dispatcher.business.threads) == 16 and len(dispatcher.health.threads) == 2
+        assert len(dispatcher.business.threads) == business_threads and len(dispatcher.health.threads) == 2
         release.set()
         for future in futures:
             future.result(timeout=5)
