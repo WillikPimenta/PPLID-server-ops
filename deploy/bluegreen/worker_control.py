@@ -8,6 +8,11 @@ from .worker_protocol import Controller
 CONTRACT = {'schemaVersion': 1, 'admission': 'app.core.worker_drain', 'shutdown': 'drain-without-termination',
             'supervisorControl': 'account-json-v1'}
 
+# The previous reviewed implementation has identical admission/storage APIs.
+# Keep it accepted while an old web slot or supervisor remains pinned during
+# the rolling upgrade to non-daemon child watchers. Unknown edits still fail.
+PREVIOUS_PROTOCOL_SHA256 = '18eee816f5d506b77551ceba5645ef25045e5adf21479e1bcd33f211c2d747cd'
+
 
 def controller(release, directory):
     release = Path(release).resolve()
@@ -20,7 +25,8 @@ def controller(release, directory):
     # version without executing application imports in the orchestrator.
     canonical = Path(__file__).with_name('worker_protocol.py')
     normalize = lambda path: path.read_bytes().replace(b'\r\n', b'\n')
-    if hashlib.sha256(normalize(source)).digest() != hashlib.sha256(normalize(canonical)).digest():
+    supported = {hashlib.sha256(normalize(canonical)).hexdigest(), PREVIOUS_PROTOCOL_SHA256}
+    if hashlib.sha256(normalize(source)).hexdigest() not in supported:
         raise RuntimeError('Application worker protocol differs from the reviewed ops version')
     bridge = release / 'backend/apps/automacoes/supervisor_control.py'
     if not bridge.is_file() or bridge.is_symlink() or not bridge.resolve().is_relative_to(release):

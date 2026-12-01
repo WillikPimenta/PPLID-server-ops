@@ -355,7 +355,9 @@ def popen(*args, _factory=None, _kind='subprocess', _unique=False, **kwargs):
             logging.exception('Worker subprocess ownership is unconfirmed; lease preserved')
         finally:
             group.close()
-    threading.Thread(target=watch, name='worker-child-lease', daemon=True).start()
+    # A short-lived drain may launch its successor immediately before exiting.
+    # Keep the owner alive until the child and its descendants release the lease.
+    threading.Thread(target=watch, name='worker-child-lease', daemon=False).start()
     return process
 
 

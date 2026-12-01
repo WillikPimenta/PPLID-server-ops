@@ -204,6 +204,30 @@ def test_owner_crash_keeps_child_running_and_preserves_uncertain_lease(control, 
         finish.touch()
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows child accounting')
+def test_normal_owner_exit_waits_for_child_and_releases_lease(control, tmp_path):
+    finish, started = tmp_path / 'finish-normal', tmp_path / 'started-normal'
+    child = ('from pathlib import Path;import sys,time;Path(sys.argv[1]).touch();'
+             '\nwhile not Path(sys.argv[2]).exists():time.sleep(.05)')
+    owner_code = ('from deploy.bluegreen import worker_protocol as d;import sys,subprocess;'
+                  'd.popen([sys.executable,"-c",sys.argv[1],sys.argv[2],sys.argv[3]],'
+                  'creationflags=subprocess.CREATE_NO_WINDOW)')
+    owner = subprocess.Popen([sys.executable, '-c', owner_code, child, str(started), str(finish)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        until(started.exists)
+        assert owner.poll() is None
+        assert control.status()['units'][0]['ownerAlive'] is True
+        control.request('first')
+        assert owner.poll() is None
+    finally:
+        finish.touch()
+        owner.wait(timeout=15)
+    assert owner.returncode == 0, owner.stderr.read().decode(errors='replace')
+    assert control.status()['units'] == []
+
+
 @pytest.mark.skipif(os.name != 'nt', reason='Windows suspended child admission')
 def test_admitted_child_is_not_lost_when_drain_precedes_interpreter_start(control, tmp_path):
     completed = tmp_path / 'completed'
