@@ -272,7 +272,11 @@ if (Test-Path $metaFile) {
     }
 }
 
-if (Test-Path $releaseDir) {
+$resumeIncomplete = $env:PPLID_RESUME_INCOMPLETE_RELEASE -eq '1'
+if ($resumeIncomplete) {
+    LogInfo "Retomando release incompleta validada pelo orquestrador; todas as etapas serao revalidadas."
+}
+if ((Test-Path $releaseDir) -and -not $resumeIncomplete) {
     LogInfo "Limpando release incompleta $TargetSha..."
     Remove-ReleaseWorktree -Dir $releaseDir
 }
@@ -286,9 +290,11 @@ try {
             param($line)
             LogInfo ("git fetch origin: " + $line)
         }
-        Invoke-PplidGit -Args @("worktree", "add", $releaseDir, $TargetShaFull) -FailMessage "git worktree add falhou." -OnLine {
-            param($line)
-            LogInfo ("git worktree add: " + $line)
+        if (-not $resumeIncomplete) {
+            Invoke-PplidGit -Args @("worktree", "add", $releaseDir, $TargetShaFull) -FailMessage "git worktree add falhou." -OnLine {
+                param($line)
+                LogInfo ("git worktree add: " + $line)
+            }
         }
     } finally {
         Pop-Location
@@ -313,7 +319,7 @@ $backendDir = Join-Path $releaseDir "backend"
 $frontendDir = Join-Path $releaseDir "frontend"
 $venvPython = Join-Path $backendDir ".venv\Scripts\python.exe"
 $depsFingerprint = Get-PplidDepsFingerprintFromDir -ReleaseDir $releaseDir
-$script:FrontendDistReady = Test-Path (Join-Path $frontendDir "dist")
+$script:FrontendDistReady = (-not $resumeIncomplete) -and (Test-Path (Join-Path $frontendDir "dist"))
 
 function Test-PplidVenvHealthy {
     param([Parameter(Mandatory = $true)][string]$VenvPython)

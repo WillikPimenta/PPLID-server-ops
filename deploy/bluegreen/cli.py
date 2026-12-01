@@ -64,6 +64,11 @@ def pipeline(config, manager, sha, run_id, *, build_only=False):
             except Exception as error:
                 raise RuntimeError(f'Independent supervisor pins this release; rebuild refused: {error}') from error
             return manager.promote(sha, run_id)
+    if os.environ.get("PPLID_RESUME_INCOMPLETE_RELEASE") == "1":
+        if not build_only:
+            raise RuntimeError("Incomplete build resume is restricted to the build action")
+        from .resume import validate_resume
+        validate_resume(config.release(sha), full, config.directory / 'builds' / (sha + '.json'))
     manager.resources()
     run_id = run_id or "bg-" + str(int(time.time()))
     script = Path(__file__).parents[1] / "bluegreen_prepare.ps1"
