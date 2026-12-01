@@ -52,7 +52,7 @@
     const timing = groupTiming(groupSteps);
     const expanded = OC.deployDrawerState.expandedSteps.has(group.id);
     const groupParsed = OC.collectGroupLogs(cached.logs, group);
-    const filtered = OC.filterLogsForStepGroup(groupParsed, groupSteps, steps);
+    const filtered = group.unfiltered ? groupParsed : OC.filterLogsForStepGroup(groupParsed, groupSteps, steps);
     const depsSubphase =
       group.id === "deps" && status === "running"
         ? OC.parseDepsSubphase(filtered === null ? [] : filtered)
@@ -121,7 +121,7 @@
       const { status, steps: groupSteps } = groupStatus(steps, group.stepIds);
       const timing = groupTiming(groupSteps);
       const groupParsed = OC.collectGroupLogs(cached.logs, group);
-      const filtered = OC.filterLogsForStepGroup(groupParsed, groupSteps, steps);
+      const filtered = group.unfiltered ? groupParsed : OC.filterLogsForStepGroup(groupParsed, groupSteps, steps);
       const depsSubphase =
         group.id === "deps" && status === "running"
           ? OC.parseDepsSubphase(filtered === null ? [] : filtered)
@@ -165,6 +165,8 @@
     const pctEl = body.querySelector(".deploy-progress-pct");
     if (fill) fill.style.width = `${Math.max(5, progressPct)}%`;
     if (pctEl) pctEl.textContent = `${progressPct}% concluido`;
+    const nowPanel = body.querySelector(".deploy-now-panel");
+    if (nowPanel) nowPanel.outerHTML = OC.deployNowPanelHtml(envName, data, cached);
 
     return true;
   };
@@ -175,6 +177,8 @@
     OC.drawerMode = "deploy-live";
     OC.historyDrawerEnv = null;
     OC.deployDrawerState.expandedSteps = new Set(["deps"]);
+    OC.deployDrawerState.expandedSteps.add(data.pipelineStatus === "promoting" ? "publish" :
+      data.pipelineStatus === "validating" ? "validate" : "bluegreen-prepare");
     if (data.displayPhase === "failed" || data.pipelineStatus === "failed") {
       OC.deployDrawerState.expandedSteps.add("deps");
     }
@@ -251,6 +255,7 @@
     body.innerHTML = `
       <div class="deploy-drawer-summary">
         ${blueGreenMeta}
+        ${OC.deployNowPanelHtml(envName, data, cached)}
         <p class="deploy-drawer-message">${OC.escapeHtml(summary.message || (isFailed ? "Deploy falhou." : "Deploy em andamento."))}</p>
         <div class="deploy-drawer-meta">
           <span>Branch: <code>${OC.escapeHtml(branch)}</code></span>
@@ -302,7 +307,7 @@
   };
 
   OC.mergeRunLogData = function mergeRunLogData(prev, incoming) {
-    if (!prev) return incoming;
+    if (!prev || prev.runId !== incoming.runId || prev.environment !== incoming.environment) return incoming;
     const logs = { ...(prev.logs || {}) };
     Object.entries(incoming.logs || {}).forEach(([key, chunk]) => {
       const prevChunk = logs[key] || { lines: [], parsed: [] };
@@ -349,12 +354,19 @@
     const data = OC.lastOverview?.environments?.[envName];
     const runId = data?.deployState?.runId;
     if (!runId) return;
+    const logRunId = `${envName}:${runId}`;
+    if (OC.deployDrawerState.logRunId !== logRunId) {
+      OC.deployDrawerState.logRunId = logRunId;
+      OC.deployDrawerState.logOffsets = {};
+      OC.deployDrawerState.runData = null;
+    }
     try {
       const offsetQuery = OC.buildLogOffsetQuery(OC.deployDrawerState.logOffsets);
       const url =
         `/api/v1/runs/${envName}?runId=${encodeURIComponent(runId)}` +
         (offsetQuery ? `&logOffset=${encodeURIComponent(offsetQuery)}` : "");
       const incoming = await OC.fetchJson(url);
+      if (OC.deployDrawerEnv !== envName || OC.lastOverview?.environments?.[envName]?.deployState?.runId !== runId) return;
       if (!incoming.found) return;
       Object.entries(incoming.logs || {}).forEach(([key, chunk]) => {
         OC.applyLogChunkOffsets(OC.deployDrawerState.logOffsets, key, chunk);

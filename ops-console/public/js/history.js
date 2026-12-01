@@ -319,13 +319,18 @@
     return OC.buildHistoryEvents(overview, envRows).filter((row) => row.environment === envName);
   };
 
+  OC.isDeployTracked = function isDeployTracked(data) {
+    const phase = data?.displayPhase || data?.phase;
+    return phase === "deploying" || phase === "deploy_pending" ||
+      ["building", "validating", "promoting", "watching"].includes(data?.pipelineStatus);
+  };
+
   OC.getRunningEnvironments = function getRunningEnvironments(overview) {
     const environments = overview?.environments || {};
     return OC.ENV_ORDER.filter((name) => {
       const d = environments[name];
       if (!d) return false;
-      const phase = d.displayPhase || d.phase;
-      return phase === "deploying";
+      return OC.isDeployTracked(d);
     }).map((name) => ({ name, data: environments[name] }));
   };
 

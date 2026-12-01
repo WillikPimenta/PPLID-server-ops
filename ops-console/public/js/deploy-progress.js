@@ -58,9 +58,11 @@
     {
       id: "publish",
       label: "Publicacao",
-      stepIds: ["restart_services", "health_check", "publish_done"],
-      logFile: "promote.log",
+      stepIds: ["restart_services", "health_check", "publish_done", "bluegreen_publication"],
+      logFiles: ["promote.log", "bluegreen.log"],
+      unfiltered: true,
     },
+    { id: "bluegreen-prepare", label: "Saída completa da preparação", stepIds: ["git_fetch", "deps_backend", "build_backend", "build_frontend", "validate"], logFile: "bluegreen-prepare.log", unfiltered: true },
   ];
   const STEP_ICONS = {
     pending: "○",
@@ -350,7 +352,7 @@
       const timing = deployGroupTiming(groupSteps);
       const isExpanded = expanded.has(group.id);
       const groupParsed = OC.collectGroupLogs(logs, group);
-      const filtered = OC.filterLogsForStepGroup(groupParsed, groupSteps, steps);
+      const filtered = group.unfiltered ? groupParsed : OC.filterLogsForStepGroup(groupParsed, groupSteps, steps);
       const depsSubphase =
         group.id === "deps" && status === "running" ? OC.parseDepsSubphase(filtered === null ? [] : filtered) : "";
       const meta = depsSubphase
@@ -432,9 +434,13 @@
   OC.deployNowPanelHtml = function deployNowPanelHtml(envName, data, progress) {
     const pipelineStatus = data.pipelineStatus || "building";
     const currentStep = progress?.currentStep;
-    const phaseLabel = OC.STATUS_META[pipelineStatus]?.label || pipelineStatus;
-    let stepLabel = OC.fixMojibake(currentStep?.label || currentStep?.id || "Preparando");
-    const stepStatus = currentStep?.status || "running";
+    const pending = (data.displayPhase || data.phase) === "deploy_pending";
+    const phaseLabel = pending ? "Deploy pendente" : OC.STATUS_META[pipelineStatus]?.label || pipelineStatus;
+    let stepLabel = OC.fixMojibake(currentStep?.label || currentStep?.id || (pending ? "Aguardando início da próxima etapa" : "Preparando"));
+    if (pending && currentStep && currentStep.status !== "running") {
+      stepLabel = `Última etapa: ${stepLabel}. Aguardando publicação`;
+    }
+    const stepStatus = currentStep?.status || (pending ? "pending" : "running");
     const activeLog = OC.activeLogKeyForData(data, progress);
     const startedAt = currentStep?.startedAt || data.deployState?.startedAt || data.lastDeployStartedAt;
     const elapsed = startedAt ? OC.formatLiveDuration(startedAt) : "—";
@@ -451,7 +457,9 @@
       if (sub) stepLabel = `${stepLabel} — ${sub}`;
     }
     const promoteNotice =
-      pipelineStatus === "promoting"
+      pipelineStatus === "promoting" && data.blueGreen
+        ? `<p class="deploy-promote-notice">Acompanhando a preparação da candidata, a troca de tráfego e a verificação de saúde.</p>`
+        : pipelineStatus === "promoting"
         ? `<p class="deploy-promote-notice">Reiniciando serviços — frontend/backend podem ficar offline temporariamente durante a publicação.</p>`
         : "";
 
@@ -630,7 +638,7 @@
   OC.collectParsedLogs = function collectParsedLogs(runData, logKey) {
     const logs = runData?.logs || {};
     if (logKey && logs[logKey]?.parsed) return logs[logKey].parsed;
-    const order = ["pipeline.log", "build.log", "validate.log", "promote.log", "rollback.log"];
+    const order = ["pipeline.log", "build.log", "validate.log", "promote.log", "rollback.log", "bluegreen-prepare.log", "bluegreen.log"];
     const all = [];
     order.forEach((name) => {
       (logs[name]?.parsed || []).forEach((line) => all.push(line));
@@ -670,7 +678,8 @@
     const phase = data.displayPhase || data.phase;
     const pipelineStatus = data.pipelineStatus || "";
     const isFailed = phase === "failed" || pipelineStatus === "failed";
-    const isDeploying = phase === "deploying" || ["building", "validating", "promoting"].includes(pipelineStatus);
+    const isPending = phase === "deploy_pending";
+    const isDeploying = OC.isDeployTracked(data);
     if (!isDeploying && !isFailed) return "";
 
     const sha = OC.resolveCommitSha(data);
@@ -689,8 +698,10 @@
       : ["building", "validating", "promoting"].includes(pipelineStatus)
         ? pipelineStatus
         : "deploying";
-    const title = isFailed ? "Deploy falhou" : "Deploy em andamento";
-    const contextMessage = summary.message || (isFailed ? "O deploy encontrou um erro." : `Processando commit na branch ${branch}.`);
+    const title = isFailed ? "Deploy falhou" : isPending ? "Deploy pendente" : "Deploy em andamento";
+    const contextMessage = isPending
+      ? (data.deployState?.blockedReason || data.deployState?.lastError || "Aguardando a próxima etapa. O andamento e os últimos logs continuam disponíveis abaixo.")
+      : summary.message || (isFailed ? "O deploy encontrou um erro." : `Processando commit na branch ${branch}.`);
 
     return `
       <div class="env-deploy-banner env-deploy-banner-live env-deploy-banner-compact ${isFailed ? "is-failed" : ""}" data-deploy-env="${name}">
@@ -713,9 +724,11 @@
           <span class="deploy-progress-pct">${progressPct}% concluido</span>
         </div>
         ${OC.deployPhaseStepperHtml(data)}
+        ${OC.deployNowPanelHtml(name, data, progress)}
+        <div class="deploy-timeline-log" data-deploy-log="${OC.escapeHtml(name)}" data-log-scroll-key="env:${OC.escapeHtml(name)}">${OC.renderLogLinesHtml(OC.resolveLogPreviewParsed(data, progress, OC.deployRunCache[name]), 5, { active: !isFailed })}</div>
         ${isFailed ? OC.deployFailureHtml(lastError, { ...progress, environment: name }) : ""}
         <div class="env-deploy-actions">
-          ${!isFailed ? `<button type="button" class="btn btn-danger btn-sm" data-cancel-deploy="${OC.escapeHtml(name)}">Cancelar deploy</button>` : ""}
+          ${!isFailed && !isPending ? `<button type="button" class="btn btn-danger btn-sm" data-cancel-deploy="${OC.escapeHtml(name)}">Cancelar deploy</button>` : ""}
           <button type="button" class="btn btn-primary btn-sm" data-open-deploy-drawer="${OC.escapeHtml(name)}">Ver detalhes do deploy</button>
         </div>
       </div>`;
@@ -725,6 +738,8 @@
 
   OC.patchDeployProgressDom = function patchDeployProgressDom(envName, runData, overviewEnv) {
     OC.deployRunCache[envName] = runData;
+    const nowPanel = document.querySelector(`[data-deploy-env="${envName}"] .deploy-now-panel`);
+    if (nowPanel) nowPanel.outerHTML = OC.deployNowPanelHtml(envName, overviewEnv || {}, runData);
     const fineHost = document.querySelector(`[data-deploy-fine-steps="${envName}"]`);
     if (fineHost && runData.steps) {
       fineHost.innerHTML = OC.deployFineStepsHtml(runData.steps);
@@ -873,6 +888,12 @@
       targets.map(async ({ name, data }) => {
         const runId = data.deployState?.runId;
         if (!runId) return;
+        OC.deployLogRunIds = OC.deployLogRunIds || {};
+        if (OC.deployLogRunIds[name] !== runId) {
+          OC.deployLogRunIds[name] = runId;
+          OC.deployLogOffsets[name] = {};
+          delete OC.deployRunCache[name];
+        }
         try {
           const offsets = OC.deployLogOffsets[name] || {};
           const offsetQuery = OC.buildLogOffsetQuery
@@ -884,6 +905,7 @@
             `/api/v1/runs/${name}?runId=${encodeURIComponent(runId)}` +
             (offsetQuery ? `&logOffset=${encodeURIComponent(offsetQuery)}` : "");
           const runData = await OC.fetchJson(url);
+          if (OC.lastOverview?.environments?.[name]?.deployState?.runId !== runId) return;
           if (runData.found) {
             OC.deployLogState[name] = { ...(OC.deployLogState[name] || {}), pollError: false };
             const prev = OC.deployRunCache[name];
@@ -919,7 +941,7 @@
       const d = envs[name];
       if (!d) return false;
       const phase = d.displayPhase || d.phase;
-      if (phase === "deploying") return true;
+      if (OC.isDeployTracked(d)) return true;
       if (phase !== "failed") return false;
       const finishedAt = d.lastDeployFinishedAt || d.deployState?.finishedAt;
       const runId = d.deployState?.runId;

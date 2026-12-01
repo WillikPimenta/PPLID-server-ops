@@ -54,9 +54,10 @@ test("feature loader preserves dependency order and reuses shared scripts", asyn
 
   await window.OpsConsole.ensureFeature("deployDetails");
   await window.OpsConsole.ensureFeature("deployProgress");
-  for (const script of ["/js/deploy-drawer.js?v=20261118-overview", "/js/drawer.js?v=20261118-overview"]) {
-    assert.equal(appended.filter(value => value === script).length, 1);
+  for (const script of ["/js/deploy-progress.js", "/js/deploy-drawer.js", "/js/drawer.js"]) {
+    assert.equal(appended.filter(value => value.split('?')[0] === script).length, 1);
   }
+  assert.ok(appended.findIndex(value => value.startsWith('/js/deploy-progress.js')) < appended.findIndex(value => value.startsWith('/js/deploy-drawer.js')));
 });
 
 test('a failed lazy script can be retried after the connection recovers', async () => {

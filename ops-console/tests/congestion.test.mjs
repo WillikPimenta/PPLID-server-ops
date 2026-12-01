@@ -103,7 +103,7 @@ test('the dedicated tab bypasses generic Django metric refresh and is loaded by 
   assert.match(readFileSync(new URL('../public/js/feature-loader.js',import.meta.url),'utf8'),/congestion.js\?v=/);
   const index=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
   assert.match(index,/router.js\?v=20261123-monitoring-sidebar/);
-  assert.match(index,/feature-loader.js\?v=20261123-monitoring-sidebar/);
+  assert.match(index,/feature-loader.js\?v=20261201-live-deploy/);
   const window={OpsConsole:{ENV_ORDER:['MAIN','DEV','HOM']}};
   vm.runInNewContext(readFileSync(new URL('../public/js/router.js',import.meta.url),'utf8'),{window,URLSearchParams});
   const route=window.OpsConsole.parseRoute('/monitoring/congestion?env=HOM');

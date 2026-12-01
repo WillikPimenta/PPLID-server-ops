@@ -15,6 +15,12 @@ if str(OPS_CONSOLE) not in sys.path:
 import server_automations as automations
 
 
+@pytest.fixture
+def no_running_bots(monkeypatch):
+    # These settings tests must not consult bots running on the test host.
+    monkeypatch.setattr(automations, '_any_running', lambda config: False)
+
+
 def config_for(tmp_path: Path) -> dict:
     return {
         "logDir": str(tmp_path / "logs"),
@@ -46,7 +52,7 @@ def setup_bundle(tmp_path: Path, config: dict, bundle_id: str = "main-abc123") -
     return bundle
 
 
-def test_target_defaults_to_main_and_persists(tmp_path: Path) -> None:
+def test_target_defaults_to_main_and_persists(tmp_path: Path, no_running_bots) -> None:
     config = config_for(tmp_path)
     settings = automations.get_settings(config)
     assert settings["targetEnvironment"] == "MAIN"
@@ -70,14 +76,14 @@ def test_settings_migration_from_single_target(tmp_path: Path) -> None:
     assert settings["targetEnvironment"] == "MAIN"
 
 
-def test_disabled_target_is_rejected(tmp_path: Path) -> None:
+def test_disabled_target_is_rejected(tmp_path: Path, no_running_bots) -> None:
     with pytest.raises(ValueError, match="desativado"):
         automations.update_settings(config_for(tmp_path), {"targetEnvironment": "HOM"}, "operator")
     with pytest.raises(ValueError, match="desativado"):
         automations.update_settings(config_for(tmp_path), {"targetEnvironments": ["HOM"]}, "operator")
 
 
-def test_update_settings_accepts_two_targets(tmp_path: Path) -> None:
+def test_update_settings_accepts_two_targets(tmp_path: Path, no_running_bots) -> None:
     config = config_for(tmp_path)
     write_backend_env(tmp_path, "MAIN", "pplid_main")
     write_backend_env(tmp_path, "DEV", "pplid_dev")
@@ -89,7 +95,7 @@ def test_update_settings_accepts_two_targets(tmp_path: Path) -> None:
     assert saved["targetEnvironment"] == "MAIN"
 
 
-def test_update_settings_rejects_invalid_targets(tmp_path: Path) -> None:
+def test_update_settings_rejects_invalid_targets(tmp_path: Path, no_running_bots) -> None:
     config = config_for(tmp_path)
     write_backend_env(tmp_path, "MAIN", "pplid_main")
     write_backend_env(tmp_path, "DEV", "pplid_dev")

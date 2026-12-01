@@ -482,14 +482,7 @@ def fetch_health(url: str, timeout: float = 5.0) -> dict[str, Any]:
 
 
 def load_deploy_state(base_dir: Path, env_name: str) -> dict[str, Any]:
-    path = base_dir / "deploy" / env_name / "deploy-state.json"
-    if not path.is_file():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
+    return server_ops.load_deploy_state(base_dir, env_name)
 
 
 def mirror_repo_dir(base_dir: Path, env_name: str) -> Path:
@@ -997,6 +990,10 @@ def build_overview(config: dict[str, Any], *, lite: bool = False) -> dict[str, A
             )
             environments[env_name] = {
                 "enabled": env_enabled,
+                "deployProgress": server_ops.load_deploy_progress(
+                    base_dir, env_name, str(deploy_state['runId']), pipeline_status=pipeline_status,
+                    target_sha=str(deploy_state.get('targetSha') or ''),
+                ) if deploy_state.get('runId') and display_phase in ('deploying', 'deploy_pending', 'failed') else None,
                 "blueGreen": server_ops.bluegreen_status(config, env_name),
                 "phase": stored_phase,
                 "displayPhase": display_phase,
@@ -1101,7 +1098,7 @@ def build_overview(config: dict[str, Any], *, lite: bool = False) -> dict[str, A
 
         deploy_extra: dict[str, Any] = {}
         run_id = str(deploy_state.get("runId") or "").strip() or None
-        if run_id and pipeline_status in ("building", "validating", "promoting"):
+        if run_id and display_phase in ("deploying", "deploy_pending", "failed"):
             target_sha_progress = str(deploy_state.get("targetSha") or stored.get("gitSha") or "").strip()
             deploy_extra["deployProgress"] = server_ops.load_deploy_progress(
                 base_dir,

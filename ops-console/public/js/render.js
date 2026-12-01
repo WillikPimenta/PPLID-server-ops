@@ -238,6 +238,9 @@
       data.pipelineStatus || "",
       data.deployState?.status || "",
       data.deployState?.runId || "",
+      data.blueGreen?.phase || "",
+      data.deployProgress?.currentStep?.label || "",
+      data.deployProgress?.currentStep?.status || "",
       data.runtime?.reachable ? "1" : "0",
       data.runtime?.status || "",
       data.runtime?.database || "",
@@ -374,6 +377,7 @@
       else if ((OC.getRunningEnvironments?.(overview) || []).length) {
         ensureDeployRuntime("deployProgress").then(() => {
           if (OC.currentRoute?.view !== "deploy") return;
+          OC.renderSummaryCards(OC.lastOverview || overview);
           OC.bindDeployProgressEvents?.();
           OC.syncDeployProgress?.(OC.lastOverview || overview);
         }).catch(() => {});

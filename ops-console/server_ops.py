@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 from typing import Any
+import deploy_observability as deploy_observation
 
 ENV_ORDER = ("MAIN", "DEV", "HOM")
 BUSY_STATUSES = frozenset({"building", "validating", "promoting", "watching"})
@@ -289,10 +290,10 @@ def audit_log(config: dict[str, Any], username: str, action: str, detail: str = 
 def load_deploy_state(base_dir: Path, env_name: str) -> dict[str, Any]:
     path = base_dir / "deploy" / env_name / "deploy-state.json"
     if not path.is_file():
-        return {}
+        return deploy_observation.overlay_state(base_dir, env_name, {})
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return deploy_observation.overlay_state(base_dir, env_name, data if isinstance(data, dict) else {})
     except (OSError, json.JSONDecodeError):
         return {}
 
@@ -1950,7 +1951,7 @@ def _read_json_file(path: Path) -> dict[str, Any] | list[Any] | None:
     if not path.is_file():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
         return data if isinstance(data, (dict, list)) else None
     except (json.JSONDecodeError, OSError):
         return None
@@ -1960,7 +1961,7 @@ def load_run_steps(base_dir: Path, env_name: str, run_id: str) -> list[dict[str,
     path = base_dir / "deploy" / env_name / "logs" / "runs" / run_id / "steps.json"
     data = _read_json_file(path)
     if not isinstance(data, list):
-        return []
+        data = []
     steps: list[dict[str, Any]] = []
     for item in data:
         if not isinstance(item, dict):
@@ -1971,6 +1972,13 @@ def load_run_steps(base_dir: Path, env_name: str, run_id: str) -> list[dict[str,
         if step.get("error"):
             step["error"] = fix_mojibake(str(step["error"]))
         steps.append(step)
+    publication = deploy_observation.publication_step(base_dir, env_name, run_id)
+    if publication:
+        if publication.get('error'):
+            publication['error'] = redact_log_line(str(publication['error']))
+        steps = [s for s in steps if s.get('id') not in ('restart_services', 'health_check', 'publish_done')
+                 or s.get('status') not in ('pending', 'running')]
+        steps.append(publication)
     return steps
 
 
@@ -2191,6 +2199,11 @@ def load_deploy_progress(
     run_dir = base_dir / "deploy" / env_name / "logs" / "runs" / run_id
     phase_key = pipeline_status or str((current or {}).get("phase") or "")
     active_log = PHASE_LOG_FILES.get(phase_key, "pipeline.log")
+    if current and current.get('id') == 'bluegreen_publication':
+        active_log = 'bluegreen.log'
+    elif (run_dir / 'bluegreen-prepare.log').is_file():
+        # Native tools may write untimestamped output only to this stream.
+        active_log = 'bluegreen-prepare.log'
     if phase_key == "failed" and last_error and last_error.get("step"):
         step_id = str(last_error["step"])
         if step_id.startswith("build") or step_id in ("git_fetch", "deps_backend", "build_backend", "build_frontend"):
@@ -2200,7 +2213,11 @@ def load_deploy_progress(
         elif step_id in ("restart_services", "publish_done", "health_check") or "promot" in step_id:
             active_log = "promote.log"
 
-    log_preview = _tail_log_preview(run_dir, active_log) if run_dir.is_dir() else {"file": active_log, "parsed": [], "lines": []}
+    if active_log == 'bluegreen.log':
+        lines = [redact_log_line(line) for line in deploy_observation.event_lines(base_dir, env_name, run_id)[-8:]]
+        log_preview = {'file': active_log, 'lines': lines, 'parsed': [parse_log_line(line) for line in lines]}
+    else:
+        log_preview = _tail_log_preview(run_dir, active_log) if run_dir.is_dir() else {"file": active_log, "parsed": [], "lines": []}
     previous_failed = find_previous_failed_run(base_dir, env_name, target_sha or str(summary.get("toSha") or ""), run_id)
 
     payload = {
@@ -2211,13 +2228,15 @@ def load_deploy_progress(
         "activeLogKey": active_log,
         "logPreview": log_preview,
         "previousFailedRun": previous_failed,
+        "progressPct": compute_deploy_progress_pct(steps),
     }
     if use_cache:
         _DEPLOY_PROGRESS_CACHE[cache_key] = (time.time(), payload)
     return payload
 
 
-RUN_LOG_NAMES = ("pipeline.log", "build.log", "validate.log", "promote.log", "rollback.log")
+RUN_LOG_NAMES = ("pipeline.log", "build.log", "validate.log", "promote.log", "rollback.log",
+                 "bluegreen-prepare.log", "bluegreen.log")
 
 STEP_LABELS = {
     "prepare": "Preparacao",
@@ -2229,6 +2248,7 @@ STEP_LABELS = {
     "restart_services": "Publicacao",
     "health_check": "Health check",
     "publish_done": "Pos-deploy",
+    "bluegreen_publication": "Publicação blue-green",
 }
 
 
@@ -2325,6 +2345,15 @@ def load_run_log_chunk(
     offset: int | None = None,
     limit: int = 200,
 ) -> dict[str, Any]:
+    if log_name == 'bluegreen.log':
+        lines = [redact_log_line(line) for line in deploy_observation.event_lines(base_dir, env_name, run_id)]
+        start = max(0, offset if offset is not None else file_offset)
+        if start > len(lines):
+            start = 0
+        chunk = lines[start:start + limit]
+        return {'lines': chunk, 'parsed': [parse_log_line(line) for line in chunk],
+                'nextOffset': start + len(chunk), 'nextFileOffset': start + len(chunk),
+                'nextSqliteOffset': 0, 'source': 'bluegreen-journal'}
     if offset is not None:
         file_offset = offset
         sqlite_offset = 0
@@ -2455,6 +2484,11 @@ def build_failure_payload(
 def compute_deploy_progress_pct(steps: list[dict[str, Any]]) -> int:
     if not steps:
         return 0
+    publication = next((s for s in steps if s.get('id') == 'bluegreen_publication'), None)
+    if publication:
+        if publication.get('status') == 'success':
+            return 100
+        return {'preparing': 85, 'starting': 88, 'switching': 94, 'observing': 97}.get(publication.get('runtimePhase'), 85)
     weights = {
         "prepare": 5,
         "git_fetch": 10,
@@ -2541,7 +2575,9 @@ def load_run_logs(
     log_offsets: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     run_dir = base_dir / "deploy" / env_name / "logs" / "runs" / run_id
-    if not run_dir.is_dir():
+    if not deploy_observation.valid_run(run_id):
+        return {"environment": env_name, "runId": run_id, "found": False, "logs": {}}
+    if not run_dir.is_dir() and not deploy_observation.run_events(base_dir, env_name, run_id):
         return {"environment": env_name, "runId": run_id, "found": False, "logs": {}}
 
     offsets = parse_log_offsets(log_offsets)
@@ -2597,6 +2633,8 @@ def load_run_logs(
         "warnings": warnings,
         "lastError": progress.get("lastError"),
         "currentStep": progress.get("currentStep"),
+        "activeLogKey": progress.get("activeLogKey"),
+        "logPreview": progress.get("logPreview"),
         "logs": logs,
         "failure": failure,
         "progressPct": compute_deploy_progress_pct(steps),
@@ -2608,7 +2646,7 @@ def load_run_logs_for_copy(base_dir: Path, env_name: str, run_id: str, *, max_ch
     if not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', run_id or '') or run_id in ('.', '..'):
         return {'ok': False, 'error': 'Run inválido.'}
     run_dir = base_dir / 'deploy' / env_name / 'logs' / 'runs' / run_id
-    if not run_dir.is_dir():
+    if not run_dir.is_dir() and not deploy_observation.run_events(base_dir, env_name, run_id):
         return {'ok': False, 'error': 'Run não encontrado.'}
     output: list[str] = []
     count = 0
@@ -2639,6 +2677,14 @@ def load_run_logs_for_copy(base_dir: Path, env_name: str, run_id: str, *, max_ch
             warnings.append(f'Logs SQLite indisponíveis: {exc}')
 
     for name in RUN_LOG_NAMES:
+        if name == 'bluegreen.log':
+            lines = deploy_observation.event_lines(base_dir, env_name, run_id)
+            if lines:
+                append('=== bluegreen.log (eventos de publicação) ===\n')
+                for line in lines:
+                    if not append(redact_log_line(line) + '\n'):
+                        break
+            continue
         path = run_dir / name
         if path.is_file():
             try:
@@ -2682,15 +2728,25 @@ def load_run_logs_for_copy(base_dir: Path, env_name: str, run_id: str, *, max_ch
 
 
 def build_run_logs_zip(base_dir: Path, env_name: str, run_id: str) -> bytes | None:
+    if not deploy_observation.valid_run(run_id):
+        return None
     run_dir = base_dir / "deploy" / env_name / "logs" / "runs" / run_id
-    if not run_dir.is_dir():
+    events = deploy_observation.event_lines(base_dir, env_name, run_id)
+    if not run_dir.is_dir() and not events:
         return None
     buffer = BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        if events:
+            zf.writestr('bluegreen.log', '\n'.join(redact_log_line(line) for line in events) + '\n')
         for name in (*RUN_LOG_NAMES, "steps.json", "run-summary.json", "manifest.json"):
+            if name == 'bluegreen.log':
+                continue
             path = run_dir / name
             if path.is_file():
-                zf.write(path, arcname=name)
+                if name == 'bluegreen-prepare.log':
+                    zf.writestr(name, '\n'.join(redact_log_line(line) for line in path.read_text(encoding='utf-8', errors='replace').splitlines()))
+                else:
+                    zf.write(path, arcname=name)
     return buffer.getvalue()
 
 
