@@ -2200,7 +2200,7 @@ def load_deploy_progress(
     phase_key = pipeline_status or str((current or {}).get("phase") or "")
     active_log = PHASE_LOG_FILES.get(phase_key, "pipeline.log")
     if current and current.get('id') == 'bluegreen_publication':
-        active_log = 'bluegreen.log'
+        active_log = current.get('logFile') or 'bluegreen.log'
     elif (run_dir / 'bluegreen-prepare.log').is_file():
         # Native tools may write untimestamped output only to this stream.
         active_log = 'bluegreen-prepare.log'

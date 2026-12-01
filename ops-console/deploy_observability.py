@@ -40,6 +40,11 @@ def overlay_state(base_dir, env_name, legacy):
     state = runtime_state(base_dir, env_name)
     if state.get('phase') not in ACTIVE_PHASES or not valid_run(state.get('runId')):
         return legacy
+    # A subsequent promotion retires its previous warm slot before assigning
+    # the new runId to the runtime journal. Keep the pipeline's current run.
+    if (state['phase'] == 'draining' and legacy.get('status') in ('building', 'validating', 'promoting')
+            and valid_run(legacy.get('runId')) and legacy['runId'] != state['runId']):
+        return {**legacy, 'status': 'promoting', 'finishedAt': None, 'runtimePhase': 'draining'}
     slots = state.get('slots') or {}
     candidate = slots.get(state.get('candidate')) or {}
     if state['phase'] in ('switching', 'observing') and not candidate:
@@ -94,11 +99,18 @@ def event_lines(base_dir, env_name, run_id):
 
 def publication_step(base_dir, env_name, run_id):
     events = run_events(base_dir, env_name, run_id)
+    state = runtime_state(base_dir, env_name)
+    if not events and state.get('phase') == 'draining':
+        legacy = read_json(Path(base_dir) / 'deploy' / env_name / 'deploy-state.json')
+        effective = overlay_state(base_dir, env_name, legacy)
+        if effective.get('runId') == run_id:
+            return {'id': 'bluegreen_publication', 'label': PHASE_LABELS['draining'],
+                    'phase': 'promoting', 'status': 'running', 'startedAt': state.get('updatedAt'),
+                    'finishedAt': None, 'logFile': 'bluegreen-prepare.log', 'runtimePhase': 'draining', 'error': None}
     if not events:
         return None
     last = events[-1]
     phase = last.get('phase')
-    state = runtime_state(base_dir, env_name)
     if state.get('runId') == run_id:
         phase = state.get('phase', phase)
     status = 'running' if phase in ACTIVE_PHASES else ('error' if last.get('error') or phase in ('failed', 'recovery-required') else 'success')

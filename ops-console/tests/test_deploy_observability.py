@@ -90,3 +90,18 @@ def test_invalid_run_cannot_read_parent_directory(tmp_path):
     journal(tmp_path)
     assert not so.load_run_logs(tmp_path, 'MAIN', '../publish-1')['found']
     assert so.build_run_logs_zip(tmp_path, 'MAIN', '..') is None
+
+
+def test_retiring_previous_slot_keeps_new_pipeline_run_and_logs(tmp_path):
+    journal(tmp_path, 'draining', run_id='old-run')
+    legacy = tmp_path / 'deploy/MAIN/deploy-state.json'
+    legacy.write_text(json.dumps({'status': 'validating', 'runId': 'new-run', 'targetSha': 'ccccccc'}))
+    run = tmp_path / 'deploy/MAIN/logs/runs/new-run'
+    run.mkdir(parents=True)
+    (run / 'bluegreen-prepare.log').write_text('Preparation complete\n')
+    state = so.load_deploy_state(tmp_path, 'MAIN')
+    assert state['runId'] == 'new-run' and state['targetSha'] == 'ccccccc'
+    actual = so.load_run_logs(tmp_path, 'MAIN', 'new-run')
+    assert actual['currentStep']['runtimePhase'] == 'draining'
+    assert actual['activeLogKey'] == 'bluegreen-prepare.log'
+    assert actual['logPreview']['lines'] == ['Preparation complete']
