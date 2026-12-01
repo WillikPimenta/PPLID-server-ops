@@ -98,7 +98,7 @@ function Invoke-NpmCommand {
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = "SilentlyContinue"
         try {
-            & npm @NpmArgs 2>&1 | Tee-Object -FilePath $outputFile
+            & npm.cmd @NpmArgs 2>&1 | Tee-Object -FilePath $outputFile
             $npmCode = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $prevEap

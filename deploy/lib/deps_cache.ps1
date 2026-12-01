@@ -365,6 +365,8 @@ function Invoke-PplidPipInstall {
     $proc = Start-Process -FilePath $VenvPython -ArgumentList $pipArgs `
         -RedirectStandardOutput $outputFile -RedirectStandardError $stderrFile `
         -WindowStyle Hidden -PassThru
+    # Retain the native handle before polling; PS 5.1 can otherwise lose ExitCode.
+    $nativeHandle = $proc.Handle
 
     $lineOffset = 0
     $errOffset = 0
@@ -399,19 +401,11 @@ function Invoke-PplidPipInstall {
     if ($timedOut) {
         $exitCode = 124
     } else {
-        try { $proc.Refresh() } catch { }
-        if ($null -ne $proc.ExitCode) {
-            $exitCode = [int]$proc.ExitCode
-        } else {
-            # Fallback: treat "Successfully installed" / empty failure as success when ExitCode missing
-            $probe = @(Get-PipOutputTail -OutputFile $outputFile -Tail 5) + @(Get-PipOutputTail -OutputFile $stderrFile -Tail 5)
-            $joined = ($probe -join "`n")
-            if ($joined -match 'Successfully installed') {
-                $exitCode = 0
-            } else {
-                $exitCode = 1
-            }
+        $proc.WaitForExit()
+        if ($null -eq $proc.ExitCode) {
+            throw 'pip exit code unavailable; refusing to infer success from output'
         }
+        $exitCode = [int]$proc.ExitCode
     }
 
     try { $proc.Dispose() } catch { }

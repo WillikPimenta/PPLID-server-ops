@@ -83,6 +83,7 @@ def pipeline(config, manager, sha, run_id, *, build_only=False):
         if not getattr(config, 'machine_path', None):
             raise RuntimeError('Build requires an explicit loaded machine configuration')
         environment['OPS_MACHINE_CONFIG'] = str(config.machine_path)
+        environment['VITE_APP_VERSION'] = sha
         # Build with destination configuration. A dist compiled in DEV may
         # embed DEV API URLs and must not be blindly reused in HOM/MAIN.
         environment.pop("PPLID_PROMOTE_SOURCE", None)
