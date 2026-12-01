@@ -478,7 +478,6 @@
         <code class="deploy-now-logfile">${OC.escapeHtml(activeLog)}</code>
       </div>
       ${promoteNotice}
-      ${OC.deployProgressEstimateHtml(pipelineStatus)}
     </div>`;
   };
 
@@ -695,6 +694,7 @@
     const lastError = progress.lastError || progress.failure || (isFailed ? { message: data.deployState?.lastError || data.lastDeployMessage } : null);
     const statusKey = isFailed
       ? "failed"
+      : isPending ? "deploy_pending"
       : ["building", "validating", "promoting"].includes(pipelineStatus)
         ? pipelineStatus
         : "deploying";
