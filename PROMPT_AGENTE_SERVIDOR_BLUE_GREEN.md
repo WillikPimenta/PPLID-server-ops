@@ -24,7 +24,7 @@ Você está no servidor do PPLID. Execute a implantação controlada de MAIN des
 
 Revisões de referência:
 
-- **Candidata da aplicação:** `86fc8f67c0c9620a6f0f0f42804b90ac9bc23621`. A branch publicada deve resolver exatamente para esse commit; se divergir, investigue antes de executar código diferente.
+- **Candidata da aplicação:** `f154f24d88c3c8f3ce22505c3a153149c766342e`. A branch publicada deve resolver exatamente para esse commit; se divergir, investigue antes de executar código diferente.
 - **Base integrada de operações:** `96258e77f71dd1d3872bcc453f2b9a61cd8d50bd`.
 - **Correção de saúde e fila incluída nessa base:** `264ac4043a419e4c33230a212f9f04327d79678e`.
 - O commit posterior de publicação em operações atualiza este prompt. Confira que o código executável obtido continua igual à base integrada; registre o SHA completo do HEAD recebido. Não use uma atualização posterior da branch sem revisar o delta.
@@ -32,9 +32,11 @@ Revisões de referência:
 
 A candidata deriva de uma base de integração que também contém alterações funcionais anteriores ao trabalho de deploy. Compare com o SHA realmente instalado, inclusive todas as migrations pendentes. Não descreva o delta de produção como sendo apenas uma troca de infraestrutura.
 
-As branches incorporam `PPLID/main` em `549172ad9d06fc17e4b8d9ccbcb504f558bd1a81` e `PPLID-server-ops/master` em `81661064e88b8da19fde7183c53c347e7d846ad4`. Isso inclui as atualizações funcionais de Case Manager/auditoria e a autenticação reforçada do console. O merge da aplicação preservou as verificações específicas dos testes de deploy; em operações, foi corrigido o fechamento das conexões SQLite da recuperação no Windows.
+Sincronização de **01/12/2026**: as branches incorporam `PPLID/main` em `cd5a18281a6c6aa7a5282320450f59c797d2f044` e `PPLID-server-ops/master` em `81661064e88b8da19fde7183c53c347e7d846ad4`. A master de operações não avançou desde a publicação anterior; seu código executável continua igual à base integrada acima. A aplicação incorporou os 22 commits novos de main, incluindo monitoramento, Presença BrFlow, sincronizações e migrations. O conflito no gerenciador de robôs foi resolvido mantendo o novo fluxo de logs e a admissão exclusiva de processos pelo protocolo de drenagem.
 
-Verificações após a integração: **218 testes backend selecionados, 16 testes frontend em quatro arquivos e 29 testes de operações aprovados**, além de tipos e build frontend. O backend usou PostgreSQL sintético com encerramento confirmado. Essas verificações cobrem a integração; o novo SHA ainda exige build com configuração real e observação no servidor.
+As **218 verificações backend, 16 frontend, 29 de operações e o build** informados na publicação anterior são históricos de 27/11, não uma reexecução integral no SHA atual. Na atualização de 01/12, passaram a checagem de tipos e **27 testes essenciais de backend**, cobrindo drenagem, preservação RBAC, executor real da migration de menus e leitura de presença em web-only. A seleção de automações teve **129 testes aprovados e três falhas**: uma substituição de snapshot negada pelo Windows e duas inicializações de Django no harness. Essas falhas permanecem registradas, sem conclusão de que sejam exclusivamente de ambiente. As três novas regressões de drenagem de Presença BrFlow passaram nessa seleção. Por solicitação de rapidez, a seleção ampla de componentes frontend foi interrompida e o build local adicional foi dispensado; não declarar essas etapas aprovadas. A nova candidata exige build com configuração real e observação no servidor.
+
+Também foram corrigidos dois pontos específicos de integração: o consumidor de Presença BrFlow termina entre ciclos quando há drenagem, preservando a captura em andamento; e o backend lê seu snapshot pelo diretório compartilhado sem tentar consultar `.config_dir` de um serviço remoto. Confirme snapshot/health e atualização de presença no piloto. Se ocorrer erro Windows ao substituir o snapshot, preserve o arquivo anterior e diagnostique o acesso concorrente antes de considerar essa função validada.
 
 ## 1. Descobrir e preservar antes de alterar
 
@@ -49,7 +51,7 @@ Use os clones identificados ou novos clones isolados. Faça `fetch` das branches
 
 ```powershell
 $PilotBranch = 'release/blue-green-pilot-20261127'
-$CandidateFull = '86fc8f67c0c9620a6f0f0f42804b90ac9bc23621'
+$CandidateFull = 'f154f24d88c3c8f3ce22505c3a153149c766342e'
 $OpsValidated = '96258e77f71dd1d3872bcc453f2b9a61cd8d50bd'
 
 git -C $OpsClone fetch origin "refs/heads/${PilotBranch}:refs/remotes/origin/${PilotBranch}"
@@ -68,6 +70,7 @@ Leia, na revisão baixada, `RUNBOOK_PILOTO_SERVIDOR_BLUE_GREEN.md`, `RELATORIO_H
 - Valide Caddy **2.11.9**, SHA-256 `2622e239c79df700b0eb92cbd950d1edee365e155a7859f358f0e55f002df591`. Obtenha pelo canal permitido e confira o hash antes de usar.
 - Meça disco, RAM e margem de memória comprometida. Reserve espaço para releases físicas, venvs, build/cache, assets antigos, logs e backup. Não copie venvs, `node_modules`, `dist`, banco ou arquivos DPAPI do laboratório. Não apague releases/arquivos corporativos para liberar espaço.
 - Confira portas A/B/admin sem colisões entre ambientes, inclusive os desabilitados. Internas e administração ficam em loopback. Preserve URLs públicas, hosts/CSRF, segredo de sessão, conexão de banco, media e configuração de build reais.
+- Preserve a configuração real de cache e confira a tabela/alias compartilhado quando `CACHE_BACKEND=db`. Os novos testes de Qualidade têm configurações próprias de banco descartável; não copie `settings_quality_*_tests`, suas portas, bancos ou templates para produção. Reveja também as novas migrations de sincronização, férias e tarefas de dashboard no plano completo.
 - Mantenha **16 threads de negócio**, **duas threads reservadas de saúde no backend**, frontend com quatro threads e capacidade de 256 canais. Preserve a classificação por requisição do dispatcher; não remova a correção para simplificar a instalação.
 - Confira conta operacional, permissões sobre junctions/Job Objects, diretórios, tarefas e políticas. DPAPI é vinculado à conta/máquina; o proxy, os slots e o supervisor precisam do contexto operacional correto.
 - A atualização de `master` exige `OPS_SESSION_SECRET` privado com pelo menos 32 caracteres e autenticação do console contra MAIN com papel `adm_portal`, sem exigir administrador do Windows. Preserve o segredo existente; se estiver ausente, gere e armazene localmente pelo mecanismo privado previsto na instalação, sem imprimir ou versionar. Confira como a tarefa carrega esse ambiente. Não reative o bootstrap antigo de usuário/senha nem enfraqueça a autenticação. A recuperação por Teams é opcional; não a habilite nem envie mensagens apenas para testar.
