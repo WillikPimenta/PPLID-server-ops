@@ -255,6 +255,8 @@
     body.innerHTML = `
       <div class="deploy-drawer-summary">
         ${blueGreenMeta}
+        ${blueGreen?.background ? `<p>Supervisor registrado: <code>${OC.escapeHtml(blueGreen.background.sha || "—")}</code> · ${OC.escapeHtml(blueGreen.background.phase || "desconhecido")}</p>` : ""}
+        ${blueGreen?.workerUpdate ? `<p>Atualização dos workers: <strong>${OC.escapeHtml(blueGreen.workerUpdate.phase || "—")}</strong> · ${OC.escapeHtml(blueGreen.workerUpdate.step || "—")}${blueGreen.workerUpdate.lastError ? ` · ${OC.escapeHtml(blueGreen.workerUpdate.lastError)}` : ""}</p>` : ""}
         ${OC.deployNowPanelHtml(envName, data, cached)}
         <p class="deploy-drawer-message">${OC.escapeHtml(summary.message || (isFailed ? "Deploy falhou." : "Deploy em andamento."))}</p>
         <div class="deploy-drawer-meta">

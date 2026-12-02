@@ -1,0 +1,85 @@
+"""Real proxy, supervisor processes, DPAPI RPC and cooperative robot leases."""
+from deploy.bluegreen.caddy import request
+from deploy.bluegreen.store import read_json
+from deploy.bluegreen.supervisor_control import RemoteService
+from test_background import install_synthetic_jobs
+
+
+def install_services(config, sha):
+    backend = install_synthetic_jobs(config, sha)
+    services = config.release(sha) / 'automacoes/app/services'
+    services.mkdir()
+    (services / '__init__.py').write_text('')
+    (services / 'automatic_start.py').write_text('''from pathlib import Path
+def start_background(*args, **kwargs):
+    Path('broad-autostart-called').touch()
+''')
+    apps = backend / 'samplejobs/apps.py'
+    apps.write_text(apps.read_text() + '''
+            from app.services.automatic_start import start_background
+            start_background(None)
+''')
+    (backend / 'apps/automacoes/services.py').write_text('''import threading, time
+from pathlib import Path
+from app.core import worker_drain as drain
+class Manager:
+    def __init__(self):
+        self.active = set()
+    def robot_configs(self):
+        return {'production': {'auto_start': False, 'interval': 60},
+                'prioridades_nh': {'auto_start': True, 'interval': 90},
+                'brflow_presence': {'auto_start': True}}
+    def status(self):
+        return {mode: {'running': mode in self.active, 'runtime': {}}
+                for mode in self.robot_configs()}
+    def start(self, mode, **kwargs):
+        if mode in self.active:
+            return [True, 'already running']
+        lease = drain.current().reserve('robot:' + mode, unique=True)
+        self.active.add(mode)
+        with Path('robot-starts').open('a') as stream:
+            stream.write(mode + '\\n')
+        def work():
+            try:
+                while not drain.requested(): time.sleep(.02)
+                time.sleep(.15)
+                with Path('robot-completed').open('a') as stream:
+                    stream.write(mode + '\\n')
+            finally:
+                self.active.discard(mode)
+                lease.close()
+        threading.Thread(target=work, daemon=True).start()
+        return [True, 'started']
+manager = Manager()
+def get_robot_manager(): return manager
+''')
+    return backend
+
+
+def test_real_rotation_resumes_active_robots_and_web_rollback_keeps_new_generation(laboratory, make_release):
+    config, manager, _ = laboratory
+    first, second = make_release(config, 'a'), make_release(config, 'b')
+    old_backend, new_backend = install_services(config, first), install_services(config, second)
+    manager.prepare(first)
+    manager.activate()
+    old = manager.workers_start(first)
+    client = RemoteService('robots', path=config.directory / 'supervisor-control.json', environment='MAIN')
+    assert client.start('production')[0]
+    assert client.start('prioridades_nh')[0]
+    state = manager.promote(second)
+    current = read_json(config.directory / 'background.json')
+    assert state['slots'][state['active']]['sha'] == second
+    assert current['sha'] == second and current['instanceId'] != old['instanceId']
+    assert read_json(config.directory / 'worker-update.json')['phase'] == 'complete'
+    assert set((old_backend / 'robot-completed').read_text().splitlines()) == {'production', 'prioridades_nh'}
+    assert (new_backend / 'robot-starts').read_text().splitlines() == ['prioridades_nh', 'production']
+    assert not (new_backend / 'broad-autostart-called').exists()
+    assert not client.status()['brflow_presence']['running']
+    assert request('http://127.0.0.1:' + str(config.backend_port) + '/')['sha'] == second
+    state = manager.rollback(first)
+    assert state['slots'][state['active']]['sha'] == first
+    assert read_json(config.directory / 'background.json')['instanceId'] == current['instanceId']
+    assert (new_backend / 'robot-starts').read_text().splitlines() == ['prioridades_nh', 'production']
+    manager.workers_stop()
+    assert set((new_backend / 'robot-completed').read_text().splitlines()) == {'production', 'prioridades_nh'}
+    manager.shutdown()

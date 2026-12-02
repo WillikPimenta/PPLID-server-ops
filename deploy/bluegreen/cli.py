@@ -145,6 +145,11 @@ def main():
         manager = Manager(config)
         if args.action == "status":
             result = manager.read(missing=True)
+            from .worker_update import summary
+            update_path = config.directory / 'worker-update.json'
+            if update_path.exists():
+                result['workerUpdate'] = summary(read_json(update_path))
+            result['databaseConnectionBudget'] = config.connection_budget
         elif args.action == "cancel":
             # Cooperative request intentionally does not acquire the mutex
             # currently held by the deploy. Never taskkill a process tree.
