@@ -417,8 +417,8 @@
     const body = document.getElementById("env-config-body");
     try {
       const [data, diffData] = await Promise.all([
-        OC.fetchJson(`/api/v1/env/${envName}`),
-        OC.fetchJson("/api/v1/env/diff").catch(() => ({ diff: {} })),
+        OC.fetchJson(`/api/v1/env/${envName}`, { timeoutMs: 0 }),
+        OC.fetchJson("/api/v1/env/diff", { timeoutMs: 0 }).catch(() => ({ diff: {} })),
       ]);
       OC.envConfigState.data = data;
       OC.envConfigState.saved = true;
