@@ -49,3 +49,14 @@ def verify_stopped(record):
     if status['phase'] != 'stopped' or status['instanceId'] != record['instanceId'] or status['units']:
         raise RuntimeError('Worker admission has not confirmed complete draining')
     return receipt
+
+
+def recover_crashed(record):
+    """Reconcile a dead pre-reboot generation without terminating processes.
+
+    Same-boot crashes remain blocked because old unnamed Job Objects cannot
+    prove that all descendants exited after the supervisor disappeared.
+    """
+    from .orphan_recovery import recover_after_reboot
+    control = controller(record['release'], record['workerControlDir'])
+    return recover_after_reboot(record, control)

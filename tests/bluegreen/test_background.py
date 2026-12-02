@@ -77,8 +77,11 @@ def test_legacy_worker_contract_and_missing_control_bridge_are_refused(laborator
         controller(release, config.directory / 'worker-control')
 
 
-def test_background_singleton_identity_restart_and_web_isolation(laboratory, make_release):
+def test_background_singleton_identity_restart_and_web_isolation(laboratory, make_release, monkeypatch):
     config, manager, _ = laboratory
+    # Isolate singleton/process ownership from the separate update transaction.
+    # The real rotation test covers automatic supervisor replacement.
+    monkeypatch.setattr(manager, 'update_workers', lambda state, *args: state)
     first = make_release(config, 'e')
     second = make_release(config, 'f')
     backend = install_synthetic_jobs(config, first)
@@ -136,7 +139,7 @@ def test_background_stale_readiness_and_unconfirmed_exit_are_refused(laboratory,
         processes.stop(record['process'], None, .05, force=True)
         with pytest.raises(RuntimeError, match='unconfirmed'):
             manager.workers_start(sha)
-        with pytest.raises(RuntimeError, match='Cannot confirm'):
+        with pytest.raises(RuntimeError, match='Same-boot'):
             manager.workers_stop()
     finally:
         processes.stop(record['process'], Path(record['stopFile']), 3, force=True)
@@ -207,9 +210,12 @@ def test_supervisor_retries_receipt_after_temporary_write_failure(laboratory, ma
         processes.stop(record['process'], Path(record['stopFile']), 5, force=True)
 
 
-def test_retiring_web_slot_preserves_admitted_child_and_independent_worker(laboratory, make_release):
+def test_retiring_web_slot_preserves_admitted_child_and_independent_worker(laboratory, make_release, monkeypatch):
     from deploy.bluegreen.caddy import request
     config, manager, _ = laboratory
+    # This regression isolates web retirement. Automatic generation rotation
+    # deliberately waits for this held job and has separate integration tests.
+    monkeypatch.setattr(manager, 'update_workers', lambda state, *args: state)
     first, second = make_release(config, 'c'), make_release(config, 'd')
     backend = install_synthetic_jobs(config, first)
     wsgi = backend / 'config/wsgi.py'

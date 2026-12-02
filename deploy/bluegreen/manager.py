@@ -368,8 +368,15 @@ class Manager:
         state = self.read()
         if state["phase"] not in ("idle", "failed") or state.get("intent") or not state.get("active"):
             raise RuntimeError("Recover or complete initial activation before promoting")
-        # Refuse before retiring the warm rollback slot or mutating the journal.
+        # Refuse before inspecting/mutating slots or beginning worker recovery.
         self.resources()
+        active_slot = state['slots'][state['active']]
+        if active_slot['sha'] == sha:
+            self.healthy(active_slot, public=True)
+            return self.update_workers(state, sha, run_id)
+        update_path = self.config.directory / 'worker-update.json'
+        if update_path.exists() and read_json(update_path).get('phase') != 'complete':
+            raise RuntimeError('An unfinished worker update must be recovered before another web promotion')
         old = state["active"]
         self.healthy(state["slots"][old], public=True)
         target = "B" if old == "A" else "A"
@@ -398,12 +405,29 @@ class Manager:
             state["history"].append({"from": state["slots"][old]["sha"], "to": sha, "at": utc()})
             self.save(state, "idle")
             self.sync_legacy(state)
-            return state
         except Exception as error:
             self.abort_transition(state, old, error)
             # Preserve registered failed candidates until explicit recovery or
             # the next deployment; never kill an in-flight old request here.
             raise
+        # Background failures are a separate durable transaction. Rolling web
+        # traffic back here could leave new jobs paired with an old generation.
+        return self.update_workers(state, sha, run_id)
+
+    def update_workers(self, state, sha, run_id=''):
+        from .worker_update import WorkerUpdate, summary
+        updater = WorkerUpdate(self)
+        try:
+            state['workerUpdate'] = updater.rotate(sha, run_id)
+            state.pop('backgroundUpdateError', None)
+        except Exception as error:
+            state['backgroundUpdateError'] = str(error)
+            if updater.path.exists():
+                state['workerUpdate'] = summary(read_json(updater.path))
+            self.save(state)
+            raise
+        self.save(state)
+        return state
 
     def reconcile_intent(self, state):
         intent = state.get("intent")
@@ -454,6 +478,8 @@ class Manager:
 
     def rollback(self, sha=""):
         state = self.read()
+        # Rollback is web-only. In particular it must never restart old workers
+        # after a newer generation may already have accepted business work.
         if state["phase"] != "idle" or state.get("intent"):
             raise RuntimeError("Recover interrupted operation before rollback")
         previous = state.get("previous")
@@ -541,6 +567,14 @@ class Manager:
             self.healthy(state["slots"]["A"])
             self.save(state, "prepared")
         (self.config.root / "cancel-requested.json").unlink(missing_ok=True)
+        update_path = self.config.directory / 'worker-update.json'
+        if update_path.exists():
+            update = read_json(update_path)
+            if update.get('phase') != 'complete':
+                current_sha = state['slots'].get(state.get('active'), {}).get('sha')
+                if current_sha != update.get('toSha'):
+                    raise RuntimeError('Recovered web version differs from unfinished worker update; preserve generations and diagnose compatibility')
+                return self.update_workers(state, current_sha, update.get('runId', ''))
         return state
 
     def sync_legacy(self, state):
@@ -585,7 +619,7 @@ class Manager:
                 raise RuntimeError(f"Traffic is active but current junction reconciliation failed "
                                    f"(exit {completed.returncode}); run recover. {detail}")
 
-    def workers_start(self, sha):
+    def workers_start(self, sha, *, update_id=None):
         from .worker_control import controller, verify_stopped
         if self.config.bg.get("workersOwnershipConfirmed") is not True:
             raise RuntimeError("Confirm independent worker ownership in the migration runbook before starting business jobs")
@@ -599,6 +633,8 @@ class Manager:
                 if (previous["sha"] != sha or previous.get('phase') == 'draining'
                         or Path(previous["stopFile"]).exists()):
                     raise RuntimeError("Stop the owned background supervisor before changing its release")
+                if update_id and previous.get('workerUpdateId') != update_id:
+                    raise RuntimeError('Running worker generation does not belong to this update; preserve it and inspect')
                 self.wait_background(previous)
                 admission = controller(previous['release'], previous['workerControlDir']).status()
                 if admission['phase'] != 'open' or admission['instanceId'] != previous['instanceId']:
@@ -625,6 +661,8 @@ class Manager:
                 "stopFile": str(directory / "stop"), "shaFile": str(directory / "deployed.json"),
                 "readyFile": str(directory / "ready.json"), "stoppedFile": str(directory / "stopped.json"),
                 "drainStatusFile": str(directory / "drain-status.json")}
+        if update_id:
+            spec['workerUpdateId'] = update_id
         spec_path = directory / "spec.json"
         atomic_json(spec_path, spec)
         python = str(release / "backend/.venv/Scripts/python.exe")
@@ -718,7 +756,10 @@ class Manager:
         if record.get("stoppedFile") and Path(record["stoppedFile"]).exists():
             verify_stopped(record)
         elif not record.get("process") or not processes.owned(record["process"]):
-            raise RuntimeError("Cannot confirm background shutdown; inspect orphan jobs before restarting")
+            from .worker_control import recover_crashed
+            record = recover_crashed(record)
+            atomic_json(path, record)
+            return record
         if record.get("protocol") != "worker-drain-v1":
             raise RuntimeError("Legacy supervisor cannot drain cooperatively; explicit migration required")
         control = controller(record["release"], record["workerControlDir"])

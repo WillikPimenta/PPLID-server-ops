@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from .store import read_json
+from .connection_budget import connection_budget
 
 ENVIRONMENTS = ("MAIN", "DEV", "HOM")
 
@@ -46,6 +47,7 @@ class Config:
         self.backend_threads = self.bg.get("backendThreads", 16)
         if type(self.backend_threads) is not int or not 1 <= self.backend_threads <= 256:
             raise ValueError("backendThreads must be an integer between 1 and 256")
+        self.connection_budget = connection_budget(self.bg, self.backend_threads)
         self.slots = self.bg["slots"]
         if set(self.slots) != {"A", "B"}:
             raise ValueError("Exactly slots A and B are required")

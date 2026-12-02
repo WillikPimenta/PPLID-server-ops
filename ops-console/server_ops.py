@@ -38,12 +38,26 @@ def bluegreen_status(config: dict[str, Any], env_name: str) -> dict[str, Any] | 
     try:
         state = json.loads(path.read_text(encoding="utf-8-sig"))
         slots = state["slots"]
-        return {"strategy": "blueGreen", "phase": state["phase"], "activeSlot": state.get("active"),
+        result = {"strategy": "blueGreen", "phase": state["phase"], "activeSlot": state.get("active"),
                 "candidateSlot": state.get("candidate"), "previousSlot": state.get("previous"),
                 "activeSha": slots.get(state.get("active"), {}).get("sha"),
                 "candidateSha": slots.get(state.get("candidate"), {}).get("sha"),
                 "switchedAt": state.get("switchedAt"), "lastError": state.get("lastError"),
                 "updatedAt": state.get("updatedAt"), "proxyConfigured": bool(state.get("proxy"))}
+        # Publish an explicit allowlist: journals may contain protected robot
+        # configuration, control tokens and absolute paths.
+        for filename, field, allowed in (
+            ("background.json", "background", ("sha", "instanceId", "phase", "startedAt", "stoppedAt")),
+            ("worker-update.json", "workerUpdate", ("phase", "step", "fromSha", "toSha", "lastError", "updatedAt")),
+        ):
+            journal = path.parent / filename
+            if journal.exists():
+                try:
+                    value = json.loads(journal.read_text(encoding="utf-8-sig"))
+                    result[field] = {key: value.get(key) for key in allowed}
+                except (OSError, ValueError, TypeError, AttributeError):
+                    result[field] = {"phase": "unavailable"}
+        return result
     except (OSError, ValueError, KeyError):
         return {"strategy": "blueGreen", "phase": "unavailable", "error": "Estado blue-green indisponivel; use recovery."}
 

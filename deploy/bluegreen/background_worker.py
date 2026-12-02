@@ -40,7 +40,18 @@ def main():
         bridge = None
         try:
             import django
-            django.setup()
+            if spec.get('workerUpdateId'):
+                # A rotating supervisor must not restart every saved auto_start
+                # robot. Resume only the transaction's captured active intent.
+                from app.services import automatic_start
+                original_start = automatic_start.start_background
+                automatic_start.start_background = lambda *args, **kwargs: None
+                try:
+                    django.setup()
+                finally:
+                    automatic_start.start_background = original_start
+            else:
+                django.setup()
             from django.core.management import call_command
             from django.db import close_old_connections
             from supervisor_control import start_executor_control
@@ -65,8 +76,6 @@ def main():
             logging.exception('Background supervisor failed; closing admission and draining')
         finally:
             control.request(spec["instanceId"])
-            if bridge:
-                bridge.close()
         # All scheduler loops stop admitting cycles. Existing units and their
         # process leases stay alive until work and cleanup finish naturally.
         while True:
@@ -78,6 +87,20 @@ def main():
                     'units': status['units'], 'remainingChildPids': [p.pid for p in children],
                     'startupError': startup_error})
                 if not status['units'] and not children:
+                    update_file = Path(spec['workerControlDir']).parent / 'worker-update.json'
+                    if update_file.exists():
+                        update = json.loads(update_file.read_text(encoding='utf-8-sig'))
+                        if (update.get('fromInstanceId') == spec['instanceId']
+                                and update.get('step') == 'quiescing' and update.get('snapshotBlob')
+                                and update.get('checkpointVerified') is not True):
+                            # Keep the read-only bridge available until the
+                            # orchestrator confirms post-closure robot intent.
+                            # All mutations are already rejected by draining().
+                            time.sleep(.2)
+                            continue
+                    if bridge:
+                        bridge.close()
+                        bridge = None
                     control.confirm_stopped(spec['instanceId'])
                     write_json(Path(spec['stoppedFile']), {'drained': True, 'sha': spec['sha'],
                                'instanceId': spec['instanceId'], 'pid': os.getpid(), 'startupError': startup_error})

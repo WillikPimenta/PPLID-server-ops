@@ -71,6 +71,11 @@ def load_environment(backend: Path, runtime: Path, *, web_only=True, worker_cont
     # Point it to an instance snapshot containing mandatory web-only overrides.
     snapshot = runtime / "backend.env"
     overrides = "\nPPLID_WEB_ONLY=1\nBI_SYNC_SCHEDULER_AUTOSTART=False\n" if web_only else "\nPPLID_WEB_ONLY=0\n"
+    if web_only:
+        # Retain a warm rollback process without retaining one idle PostgreSQL
+        # session per previously used thread/alias. The snapshot is reloaded by
+        # application bootstrap, so an os.environ-only override is insufficient.
+        overrides += "POSTGRES_CONN_MAX_AGE=0\n"
     overrides += "PPLID_SUPERVISOR_PID=" + ("0" if web_only else str(os.getpid())) + "\n"
     if worker_control:
         overrides += "PPLID_WORKER_CONTROL_DIR=" + str(worker_control) + "\n"
@@ -89,9 +94,40 @@ def load_environment(backend: Path, runtime: Path, *, web_only=True, worker_cont
         os.environ["BI_SYNC_SCHEDULER_AUTOSTART"] = "False"
 
 
+class ClosingResponse:
+    """Release request resources even if the server closes before first next()."""
+    def __init__(self, iterable, finished):
+        self.iterable, self.finished = iterable, finished
+        self.iterator = iter(iterable)
+        self.closed = False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.closed:
+            raise StopIteration
+        try:
+            return next(self.iterator)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            if hasattr(self.iterable, 'close'):
+                self.iterable.close()
+        finally:
+            self.finished()
+
+
 class WebApplication:
-    def __init__(self, app, spec, ready, draining, check):
+    def __init__(self, app, spec, ready, draining, check, close_connections=None):
         self.app, self.spec, self.ready, self.draining, self.check = app, spec, ready, draining, check
+        self.close_connections = close_connections
         self.active = 0
         self.lock = threading.Lock()
 
@@ -124,25 +160,33 @@ class WebApplication:
                 return [b"Instance draining"]
             self.active += 1
         iterable = None
+        def finished():
+            try:
+                if self.close_connections:
+                    # Connections are thread-local: this runs in the owning
+                    # Waitress request thread, after the stream is closed.
+                    self.close_connections()
+            finally:
+                with self.lock:
+                    self.active -= 1
         try:
             iterable = self.app(environ, start_response)
-            yield_from = iterable
+            return ClosingResponse(iterable, finished)
         except BaseException:
-            with self.lock:
-                self.active -= 1
+            finished()
             raise
 
-        def response():
-            try:
-                yield from yield_from
-            finally:
-                try:
-                    if hasattr(iterable, "close"):
-                        iterable.close()
-                finally:
-                    with self.lock:
-                        self.active -= 1
-        return response()
+
+def check_database():
+    from django.db import connection, connections, close_old_connections
+    try:
+        close_old_connections()
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+    finally:
+        # Health dispatchers do not pass through Django request signals.
+        connections.close_all()
 
 
 def initialize(spec: dict, *, prepare_static=False):
@@ -159,25 +203,25 @@ def initialize(spec: dict, *, prepare_static=False):
     os.environ["DJANGO_SETTINGS_MODULE"] = "config.settings"
     import django
     django.setup()
-    from django.db import connection, close_old_connections
+    from django.db import connection, connections
     from django.db.migrations.executor import MigrationExecutor
-    executor = MigrationExecutor(connection)
-    if executor.migration_plan(executor.loader.graph.leaf_nodes()):
-        raise RuntimeError("Pending migrations: online promotion refused; apply reviewed compatible migrations separately")
-    if prepare_static:
-        from django.conf import settings
-        if getattr(settings, "STATIC_ROOT", None):
-            from django.core.management import call_command
-            call_command("collectstatic", interactive=False, verbosity=0)
-    def check():
-        close_old_connections()
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT 1")
-            cursor.fetchone()
-        close_old_connections()
-    check()
-    application = importlib.import_module("config.wsgi").application
-    return application, check
+    try:
+        executor = MigrationExecutor(connection)
+        if executor.migration_plan(executor.loader.graph.leaf_nodes()):
+            raise RuntimeError("Pending migrations: online promotion refused; apply reviewed compatible migrations separately")
+        if prepare_static:
+            from django.conf import settings
+            if getattr(settings, "STATIC_ROOT", None):
+                from django.core.management import call_command
+                call_command("collectstatic", interactive=False, verbosity=0)
+    finally:
+        connections.close_all()
+    check_database()
+    try:
+        application = importlib.import_module("config.wsgi").application
+    finally:
+        connections.close_all()
+    return application, check_database
 
 
 def frontend_application(spec):
@@ -219,7 +263,8 @@ def main():
         return
     from waitress import create_server
     ready, draining = threading.Event(), threading.Event()
-    wrapped = WebApplication(app, spec, ready, draining, check)
+    from django.db import connections
+    wrapped = WebApplication(app, spec, ready, draining, check, connections.close_all)
     server = create_server(wrapped, host="127.0.0.1", port=spec["backendPort"],
                            threads=spec.get("threads", 16), channel_timeout=600,
                            connection_limit=CONNECTION_LIMIT, map={})

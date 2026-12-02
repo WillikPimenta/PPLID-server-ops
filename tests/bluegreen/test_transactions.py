@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import pytest
+from types import SimpleNamespace
 
 from deploy.bluegreen.manager import Manager
 
 
 @pytest.fixture
-def transaction(monkeypatch):
+def transaction(monkeypatch, tmp_path):
     manager = object.__new__(Manager)
+    manager.config = SimpleNamespace(directory=tmp_path)
     state = {'phase': 'idle', 'active': 'A', 'previous': None, 'candidate': None,
              'intent': None, 'history': [], 'slots': {'A': {'sha': 'a'}}}
     calls = []
@@ -38,8 +40,9 @@ def transaction(monkeypatch):
     return manager, state, calls
 
 
-def test_failed_public_check_after_committed_switch_rolls_back(transaction):
+def test_failed_public_check_after_committed_switch_rolls_back(transaction, monkeypatch):
     manager, state, calls = transaction
+    monkeypatch.setattr(manager, 'update_workers', lambda *a: pytest.fail('Failed web promotion must not rotate workers'))
     with pytest.raises(RuntimeError, match='public readiness failed'):
         manager.promote('b')
     assert calls == ['A', 'B', 'A']
