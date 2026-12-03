@@ -13,7 +13,7 @@ import uuid
 
 from .store import atomic_json, read_json, utc
 from .supervisor_control import RemoteService, _generation, _protect
-from .worker_control import controller, verify_stopped
+from .worker_control import controller, verify_stopped, supports_overlap
 
 # These services loop at cooperative cycle boundaries. Unknown/one-shot robots
 # require a reviewed resume policy; replaying their invocation can repeat work.
@@ -74,8 +74,13 @@ class WorkerUpdate:
             if any(unit['kind'] == 'controle-sla-service' for unit in units):
                 selected.add('controle_sla')
             unknown = selected - RESUMABLE
-            if unknown:
+            if unknown and not value.get('overlap'):
                 raise RuntimeError('No safe automatic resume policy for active robots: ' + ', '.join(sorted(unknown)))
+            if unknown:
+                # One-shot/unknown work stays pinned until it ends. Only the
+                # reviewed continuous services are eligible for transfer.
+                value['nonResumable'] = sorted(unknown)
+                selected -= unknown
             for mode in selected:
                 if not isinstance(configs.get(mode), dict):
                     raise RuntimeError('Active robot configuration is unavailable: ' + mode)
@@ -157,9 +162,16 @@ class WorkerUpdate:
             value = {'schemaVersion': 1, 'id': uuid.uuid4().hex, 'phase': 'planned', 'step': 'planned',
                      'fromSha': record['sha'], 'toSha': sha, 'fromInstanceId': record['instanceId'],
                      'targetInstanceId': None, 'runId': run_id, 'robots': [], 'resumed': []}
+            if supports_overlap(record['release']) and supports_overlap(self.config.release(sha)):
+                record = {**record, 'journalPath': str(Path(record['stopFile']).parent / 'record.json')}
+                atomic_json(Path(record['journalPath']), record)
+                value['fromRecord'] = record
+                value['overlap'] = True
             self.save(value)
         try:
             step = value['step']
+            if value.get('overlap'):
+                return self.rotate_overlap(value)
             if step not in ('planned', 'quiescing') and value.get('checkpointVerified') is not True:
                 raise RuntimeError('Post-closure robot intent was not verified; automatic resume refused')
             if step in ('planned', 'quiescing'):
@@ -233,3 +245,69 @@ class WorkerUpdate:
             value['updatedAt'] = utc()
             atomic_json(self.path, value)
             raise RuntimeError('Portal remains available; background update blocked: ' + str(error)) from error
+
+    def rotate_overlap(self, value):
+        """Fence old admission, publish a ready successor, transfer released services.
+
+        The old generation retains every running unit. New queue claims use the
+        existing shared lane locks; unique service leases span both generations.
+        Repeating this transaction reuses launch intent and RPC command IDs.
+        """
+        old = value['fromRecord']
+        control = controller(old['release'], old['workerControlDir'])
+        if value['step'] in ('planned', 'quiescing'):
+            if control.status()['phase'] == 'open':
+                self.checkpoint(value, old)
+            elif not value.get('snapshotBlob'):
+                raise RuntimeError('No durable checkpoint; preserve generations')
+            if not value.get('checkpointVerified'):
+                self.verify_checkpoint(value, old)
+            self.save(value, 'overlap-starting')
+        if value['step'] == 'overlap-starting':
+            target = self.manager.workers_start(value['toSha'], update_id=value['id'], predecessor=old)
+            self.manager.wait_background(target)
+            value['targetInstanceId'] = target['instanceId']
+            value['targetRecord'] = target
+            # Persist identity before publication. Recovery can repeat publication.
+            self.save(value, 'overlap-transferring')
+        target = value['targetRecord']
+        self.manager.wait_background(target)
+        atomic_json(self.background, target)
+        configs = _unseal(value['snapshotBlob'])
+        current = self.call(target['instanceId'], 'robots', 'robot_configs')
+        if any(current.get(mode) != config for mode, config in configs.items()):
+            raise RuntimeError('Robot configuration changed; preserve resume intent')
+        import time
+        deadline = time.monotonic() + self.config.timeouts['commandSeconds']
+        while True:
+            control.recover_finished(old['instanceId'])
+            units = [u for u in control.status()['units'] if u['instanceId'] == old['instanceId']]
+            for mode in value['robots']:
+                if mode in value['resumed']:
+                    continue
+                if any(u['kind'] == 'robot:' + mode or
+                       (mode == 'controle_sla' and ('controle-sla' in u['kind'] or 'controle_sla' in u['kind']))
+                       for u in units):
+                    continue
+                command = value['id'] + ':transfer:' + mode
+                value['pendingCommand'] = command
+                self.save(value)
+                if mode == 'controle_sla':
+                    result = self.call(target['instanceId'], 'sla_bridge', 'start_controle_sla',
+                                       matricula='', senha='', robot_config=configs[mode], command_id=command)
+                else:
+                    result = self.call(target['instanceId'], 'robots', 'start', mode,
+                                       robot_config=configs[mode], command_id=command)
+                if not isinstance(result, (list, tuple)) or not result or result[0] is not True:
+                    raise RuntimeError('Service transfer refused; inspect executor: ' + mode)
+                value['resumed'].append(mode)
+                value.pop('pendingCommand', None)
+                self.save(value)
+            if not units and len(value['resumed']) == len(value['robots']):
+                self.manager.workers_stop(record=old)
+                self.verify_target(value)
+                self.save(value, 'complete')
+                return summary(value)
+            if time.monotonic() >= deadline:
+                raise RuntimeError('Successor accepting new work; predecessor still draining; repeat recovery')
+            time.sleep(.1)

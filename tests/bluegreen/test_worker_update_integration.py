@@ -3,6 +3,10 @@ from deploy.bluegreen.caddy import request
 from deploy.bluegreen.store import read_json
 from deploy.bluegreen.supervisor_control import RemoteService
 from test_background import install_synthetic_jobs
+import time
+import pytest
+from deploy.bluegreen.worker_update import WorkerUpdate
+from test_worker_drain import until
 
 
 def install_services(config, sha):
@@ -25,6 +29,7 @@ from app.core import worker_drain as drain
 class Manager:
     def __init__(self):
         self.active = set()
+        self.log_lock = threading.Lock()
     def robot_configs(self):
         return {'production': {'auto_start': False, 'interval': 60},
                 'prioridades_nh': {'auto_start': True, 'interval': 90},
@@ -43,8 +48,9 @@ class Manager:
             try:
                 while not drain.requested(): time.sleep(.02)
                 time.sleep(.15)
-                with Path('robot-completed').open('a') as stream:
-                    stream.write(mode + '\\n')
+                with self.log_lock:
+                    with Path('robot-completed').open('a') as stream:
+                        stream.write(mode + '\\n')
             finally:
                 self.active.discard(mode)
                 lease.close()
@@ -83,3 +89,80 @@ def test_real_rotation_resumes_active_robots_and_web_rollback_keeps_new_generati
     manager.workers_stop()
     assert set((new_backend / 'robot-completed').read_text().splitlines()) == {'production', 'prioridades_nh'}
     manager.shutdown()
+
+
+def test_successor_takes_new_work_and_released_robot_while_long_old_job_runs(laboratory, make_release):
+    config, manager, _ = laboratory
+    first, second = make_release(config, 'a'), make_release(config, 'b')
+    old_backend, new_backend = install_services(config, first), install_services(config, second)
+    (old_backend / 'synthetic-hold').touch()
+    old = manager.workers_start(first)
+    client = RemoteService('robots', path=config.directory / 'supervisor-control.json', environment=config.environment)
+    assert client.start('production')[0]
+    until((old_backend / 'synthetic-busy').exists)
+    transaction = WorkerUpdate(manager)
+    config.timeouts['commandSeconds'] = .4
+    try:
+        with pytest.raises(RuntimeError, match='Successor accepting new work'):
+            transaction.rotate(second)
+        target = read_json(config.directory / 'background.json')
+        assert target['instanceId'] != old['instanceId']
+        assert (new_backend / 'robot-starts').read_text().splitlines() == ['production']
+        assert not (old_backend / 'synthetic-completed').exists()
+        assert not (new_backend / 'synthetic-ticks').exists()  # One scheduler owner until old tick exits.
+        assert client.start('prioridades_nh')[0]  # New independent work is already accepted.
+        (old_backend / 'synthetic-finish').touch()
+        config.timeouts['commandSeconds'] = 10
+        assert transaction.rotate(second)['phase'] == 'complete'
+        assert transaction.rotate(second)['phase'] == 'complete'
+        assert (new_backend / 'robot-starts').read_text().splitlines() == ['production', 'prioridades_nh']
+        assert (old_backend / 'synthetic-completed').exists()
+        until((new_backend / 'synthetic-ticks').exists)
+    finally:
+        (old_backend / 'synthetic-finish').touch()
+        manager.workers_stop()
+
+
+def test_failed_candidate_and_interrupted_publication_recover_without_duplicate_launch(laboratory, make_release, monkeypatch):
+    config, manager, _ = laboratory
+    first, second = make_release(config, 'c'), make_release(config, 'd')
+    old_backend, new_backend = install_services(config, first), install_services(config, second)
+    (old_backend / 'synthetic-hold').touch()
+    old = manager.workers_start(first)
+    until((old_backend / 'synthetic-busy').exists)
+    apps = new_backend / 'samplejobs/apps.py'
+    apps.write_text(apps.read_text() + '''
+            if not Path('allow-start').exists():
+                raise RuntimeError('injected local startup failure')
+''')
+    transaction = WorkerUpdate(manager)
+    config.timeouts['commandSeconds'] = .3
+    try:
+        with pytest.raises(RuntimeError, match='supervisor exited'):
+            transaction.rotate(second)
+        assert read_json(config.directory / 'background.json')['instanceId'] == old['instanceId']
+        assert not (new_backend / 'synthetic-ticks').exists()
+        (new_backend / 'allow-start').touch()
+        original = transaction.save
+        interrupted = False
+        def save(value, step=None):
+            nonlocal interrupted
+            original(value, step)
+            if step == 'overlap-transferring' and not interrupted:
+                interrupted = True
+                raise OSError('injected interruption before publication')
+        monkeypatch.setattr(transaction, 'save', save)
+        with pytest.raises(RuntimeError, match='injected interruption'):
+            transaction.rotate(second)
+        staged = read_json(config.directory / 'background-candidate.json')
+        with pytest.raises(RuntimeError, match='Successor accepting new work'):
+            transaction.rotate(second)
+        assert read_json(config.directory / 'background.json')['instanceId'] == staged['instanceId']
+        (old_backend / 'synthetic-finish').touch()
+        config.timeouts['commandSeconds'] = 10
+        assert transaction.rotate(second)['phase'] == 'complete'
+        assert read_json(config.directory / 'background.json')['instanceId'] == staged['instanceId']
+        assert (new_backend / 'synthetic-starts').read_text().splitlines() == ['start', 'start']
+    finally:
+        (old_backend / 'synthetic-finish').touch()
+        manager.workers_stop()

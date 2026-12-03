@@ -619,16 +619,28 @@ class Manager:
                 raise RuntimeError(f"Traffic is active but current junction reconciliation failed "
                                    f"(exit {completed.returncode}); run recover. {detail}")
 
-    def workers_start(self, sha, *, update_id=None):
+    def workers_start(self, sha, *, update_id=None, predecessor=None):
         from .worker_control import controller, verify_stopped
         if self.config.bg.get("workersOwnershipConfirmed") is not True:
             raise RuntimeError("Confirm independent worker ownership in the migration runbook before starting business jobs")
-        path = self.config.directory / "background.json"
+        path = self.config.directory / ("background-candidate.json" if predecessor else "background.json")
         if path.exists():
             previous = read_json(path)
+            if predecessor and previous.get('workerUpdateId') != update_id:
+                verify_stopped(previous)
+                previous = None
+            if previous is None:
+                path.unlink()
+                return self.workers_start(sha, update_id=update_id, predecessor=predecessor)
             if previous.get('protocol') != 'worker-drain-v1':
                 raise RuntimeError('Legacy worker record requires an explicit reviewed migration')
             self.reconcile_background_process(previous)
+            if (predecessor and previous.get('phase') == 'starting'
+                    and not Path(previous['readyFile']).exists()
+                    and not (previous.get('process') and processes.owned(previous['process']))):
+                # No readiness receipt and no launch tree: no service resume was
+                # attempted. Archive the failed candidate before staging a retry.
+                previous = self.workers_stop(record=previous)
             if previous.get("process") and processes.owned(previous["process"]):
                 if (previous["sha"] != sha or previous.get('phase') == 'draining'
                         or Path(previous["stopFile"]).exists()):
@@ -673,12 +685,19 @@ class Manager:
                                      creationflags=subprocess.CREATE_NO_WINDOW)
         if checked.returncode:
             raise RuntimeError("Background schema preflight failed; no business jobs started")
-        control.initialize(instance)
+        control.initialize(instance, predecessor=predecessor['instanceId'] if predecessor else None)
         # Durable launch intent allows recovery of the lost PID-write window.
-        record = {**spec, "process": None, "phase": "starting", "startedAt": utc()}
+        record = {**spec, "process": None, "phase": "starting", "startedAt": utc(), 'journalPath': str(path)}
+        record['jobName'] = 'Local\\PPLID-supervisor-' + instance
+        record['accountingFile'] = str(directory / 'accounting.json')
         atomic_json(path, record)
+        def bound(identity):
+            record.update(process=identity, accountingReady=True)
+            atomic_json(path, record)
         process = processes.launch([python, str(Path(__file__).with_name("background_worker.py")),
-                                    "--spec", str(spec_path), "--pplid-supervised"], directory / "worker.log")
+                                    "--spec", str(spec_path), "--pplid-supervised"], directory / "worker.log",
+                                   job_name=record['jobName'], bound=bound,
+                                   accounting_path=Path(record['accountingFile']))
         record["process"] = processes.identity(process.pid)
         atomic_json(path, record)
         self.wait_background(record)
@@ -704,7 +723,7 @@ class Manager:
             raise RuntimeError("Ambiguous background ownership; processes preserved")
         if matches:
             record["process"] = matches[0]
-            atomic_json(self.config.directory / "background.json", record)
+            atomic_json(Path(record.get('journalPath', self.config.directory / "background.json")), record)
 
     def wait_background(self, record):
         deadline = time.monotonic() + self.config.timeouts["startupSeconds"]
@@ -743,10 +762,10 @@ class Manager:
         self.save(state, "stopped")
         return state
 
-    def workers_stop(self):
+    def workers_stop(self, record=None):
         from .worker_control import controller, verify_stopped
-        path = self.config.directory / "background.json"
-        record = read_json(path)
+        path = Path(record.get('journalPath', self.config.directory / 'background.json')) if record else self.config.directory / 'background.json'
+        record = record or read_json(path)
         self.reconcile_background_process(record)
         if record.get("phase") == "stopped":
             verify_stopped(record)

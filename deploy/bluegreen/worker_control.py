@@ -12,6 +12,7 @@ CONTRACT = {'schemaVersion': 1, 'admission': 'app.core.worker_drain', 'shutdown'
 # Keep it accepted while an old web slot or supervisor remains pinned during
 # the rolling upgrade to non-daemon child watchers. Unknown edits still fail.
 PREVIOUS_PROTOCOL_SHA256 = '18eee816f5d506b77551ceba5645ef25045e5adf21479e1bcd33f211c2d747cd'
+PINNED_PROTOCOL_SHA256 = 'd293f7aa2cde78485c7f52fbdca308f78938f0f854bff1d41b6b873330774b5a'
 
 
 def controller(release, directory):
@@ -25,7 +26,8 @@ def controller(release, directory):
     # version without executing application imports in the orchestrator.
     canonical = Path(__file__).with_name('worker_protocol.py')
     normalize = lambda path: path.read_bytes().replace(b'\r\n', b'\n')
-    supported = {hashlib.sha256(normalize(canonical)).hexdigest(), PREVIOUS_PROTOCOL_SHA256}
+    supported = {hashlib.sha256(normalize(canonical)).hexdigest(), PREVIOUS_PROTOCOL_SHA256,
+                 PINNED_PROTOCOL_SHA256}
     if hashlib.sha256(normalize(source)).hexdigest() not in supported:
         raise RuntimeError('Application worker protocol differs from the reviewed ops version')
     bridge = release / 'backend/apps/automacoes/supervisor_control.py'
@@ -46,17 +48,29 @@ def verify_stopped(record):
         raise RuntimeError('Worker shutdown receipt identity mismatch')
     control = controller(record['release'], record['workerControlDir'])
     status = control.status()
-    if status['phase'] != 'stopped' or status['instanceId'] != record['instanceId'] or status['units']:
+    retired = record['instanceId'] in status.get('drainingInstances', [])
+    if ((not retired and (status['phase'] != 'stopped' or status['instanceId'] != record['instanceId']))
+            or any(u['instanceId'] == record['instanceId'] for u in status['units'])):
         raise RuntimeError('Worker admission has not confirmed complete draining')
     return receipt
 
 
 def recover_crashed(record):
-    """Reconcile a dead pre-reboot generation without terminating processes.
+    """Reconcile a dead generation using reboot or durable tree accounting.
 
-    Same-boot crashes remain blocked because old unnamed Job Objects cannot
-    prove that all descendants exited after the supervisor disappeared.
+    Same-boot legacy launches without descendant proof remain blocked.
     """
     from .orphan_recovery import recover_after_reboot
     control = controller(record['release'], record['workerControlDir'])
+    from .orphan_recovery import recover_same_boot
+    import psutil
+    from datetime import datetime
+    if datetime.fromisoformat(record['startedAt']).timestamp() >= psutil.boot_time():
+        return recover_same_boot(record, control)
     return recover_after_reboot(record, control)
+
+
+def supports_overlap(release):
+    source = Path(release) / 'automacoes/app/core/worker_drain.py'
+    canonical = Path(__file__).with_name('worker_protocol.py')
+    return source.is_file() and source.read_bytes().replace(b'\r\n', b'\n') == canonical.read_bytes().replace(b'\r\n', b'\n')

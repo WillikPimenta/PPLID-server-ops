@@ -28,7 +28,7 @@ def test_current_protocol_is_accepted(release):
 
 def test_previous_protocol_is_accepted_for_pinned_slots(release):
     root, source = release
-    text = source.read_text(encoding='utf-8').replace(
+    text = (Path(__file__).parent / 'fixtures/worker_protocol_pinned.txt').read_text(encoding='utf-8').replace(
         '    # A short-lived drain may launch its successor immediately before exiting.\n'
         '    # Keep the owner alive until the child and its descendants release the lease.\n'
         '    threading.Thread(target=watch, name=\'worker-child-lease\', daemon=False).start()',
