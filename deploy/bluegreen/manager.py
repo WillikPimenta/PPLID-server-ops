@@ -5,9 +5,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 import time
 import uuid
 
@@ -390,6 +392,8 @@ class Manager:
         self.save(state, "preparing")
         try:
             self.cancelled()
+            self.apply_reviewed_migrations(state, sha)
+            self.cancelled()
             slot = self.start_slot(state, target, sha)
             self.reload(state, old)  # Adds the candidate's internal frontend only.
             self.wait_ready(slot)
@@ -413,6 +417,42 @@ class Manager:
         # Background failures are a separate durable transaction. Rolling web
         # traffic back here could leave new jobs paired with an old generation.
         return self.update_workers(state, sha, run_id)
+
+    def apply_reviewed_migrations(self, state, sha):
+        if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
+            return
+        approval_path = self.config.directory / "reviewed-migrations" / f"{sha}.json"
+        if not approval_path.is_file():
+            return
+        active = state["slots"][state["active"]]
+        release = self.config.release(sha)
+        full_sha = self.contract(release, sha)
+        background = read_json(self.config.directory / "background.json")
+        background_release = self.config.release(background["sha"])
+        if (background["environment"] != self.config.environment
+                or Path(background["release"]) != background_release):
+            raise RuntimeError("Invalid background release for migration compatibility review")
+        approval = read_json(approval_path)
+        if (approval["targetSha"] != full_sha or approval["activeSha"] != active["shaFull"]
+                or approval["backgroundSha"] != read_json(background_release / "meta.json")["shaFull"]):
+            raise RuntimeError("Reviewed migrations do not match the target, active and background releases")
+
+        log = self.config.root / "logs" / "runs" / state["runId"] / "migrations.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        backend = release / "backend"
+        python = backend / ".venv/Scripts/python.exe"
+        with TemporaryDirectory(dir=self.config.directory) as runtime, log.open("ab") as output:
+            plan = Path(runtime) / "review.json"
+            atomic_json(plan, {"migrations": approval["migrations"]})
+            completed = subprocess.run(
+                [str(python), str(Path(__file__).with_name("reviewed_migrations.py")),
+                 str(backend), str(plan), self.config.environment],
+                cwd=backend, stdout=output, stderr=subprocess.STDOUT,
+                timeout=self.config.timeouts["commandSeconds"],
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+        if completed.returncode:
+            raise RuntimeError(f"Reviewed migrations failed; inspect {log}")
 
     def update_workers(self, state, sha, run_id=''):
         from .worker_update import WorkerUpdate, summary
@@ -589,6 +629,9 @@ class Manager:
                      lastError=state.get("lastError"), lockHolder=None,
                      previousSha=state["slots"].get(state.get("previous"), {}).get("sha"),
                      updatedAt=utc())
+        if state["phase"] == "idle" and value.get("blockedSha") in (slot["sha"], slot["shaFull"]):
+            for field in ("blockedSha", "blockedAt", "blockedReason", "blockedRunId"):
+                value[field] = None
         atomic_json(path, value)
         marker = self.config.base / "logs" / f"PPLID_{self.config.environment}.deployed.json"
         atomic_json(marker, {"sha": slot["sha"], "shaFull": slot["shaFull"], "deployedSha": slot["sha"],
