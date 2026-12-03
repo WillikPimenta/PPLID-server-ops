@@ -690,14 +690,19 @@ class Manager:
         record = {**spec, "process": None, "phase": "starting", "startedAt": utc(), 'journalPath': str(path)}
         record['jobName'] = 'Local\\PPLID-supervisor-' + instance
         record['accountingFile'] = str(directory / 'accounting.json')
+        record['guardianStatusFile'] = str(directory / 'guardian-status.json')
         atomic_json(path, record)
         def bound(identity):
             record.update(process=identity, accountingReady=True)
             atomic_json(path, record)
+        def witness_bound(identity):
+            record['guardian'] = {'pid': identity['pid'], 'created': identity['created']}
+            atomic_json(path, record)
         process = processes.launch([python, str(Path(__file__).with_name("background_worker.py")),
                                     "--spec", str(spec_path), "--pplid-supervised"], directory / "worker.log",
                                    job_name=record['jobName'], bound=bound,
-                                   accounting_path=Path(record['accountingFile']))
+                                   accounting_path=Path(record['accountingFile']),
+                                   guardian_status_path=Path(record['guardianStatusFile']), witness_bound=witness_bound)
         record["process"] = processes.identity(process.pid)
         atomic_json(path, record)
         self.wait_background(record)
@@ -762,7 +767,7 @@ class Manager:
         self.save(state, "stopped")
         return state
 
-    def workers_stop(self, record=None):
+    def workers_stop(self, record=None, *, wait=True):
         from .worker_control import controller, verify_stopped
         path = Path(record.get('journalPath', self.config.directory / 'background.json')) if record else self.config.directory / 'background.json'
         record = record or read_json(path)
@@ -785,6 +790,9 @@ class Manager:
         control.request(record["instanceId"])
         record["phase"] = "draining"
         atomic_json(path, record)
+        if not wait and record.get('process') and processes.owned(record['process']):
+            Path(record['stopFile']).touch()
+            return record
         if record.get("process"):
             processes.stop(record["process"], Path(record["stopFile"]), self.config.timeouts["commandSeconds"])
         verify_stopped(record)

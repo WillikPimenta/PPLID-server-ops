@@ -157,7 +157,7 @@ python -m pytest backend/apps/controle_sla/tests/test_poller_drain.py backend/ap
 python -m pytest automacoes/tests/test_edge_driver.py -q -p no:cacheprovider
 ```
 
-Resultados finais locais em 03/12/2026:
+Resultados da correcao inicial em 03/12/2026:
 
 | Conjunto | Resultado | Duração |
 |---|---:|---:|
@@ -179,3 +179,136 @@ navegador encerrado com flag conectada; limpeza de WebDriver com falha de transp
 ausente e recibo incorreto; falha real do startup; interrupção em cada gravação
 de recuperação e antes da publicação; repetição sem duplicar jobs ou robôs;
 rollback web e compatibilidade com protocolos anteriores.
+
+## Extensao: diagnostico e recuperacao periodica no console
+
+A recuperacao automatica e opt-in, exclusivamente em **DEV/HOM**. MAIN e
+rejeitado pela nova CLI antes de carregar a configuracao da maquina e nunca e
+incluido nos ciclos do novo monitor. Nenhum arquivo de configuracao real foi
+alterado para ativar a funcionalidade nesta entrega.
+
+Mesclar este bloco em `DEV.blueGreen` ou `HOM.blueGreen` da configuracao existente,
+sem substituir portas, caminhos ou outras propriedades:
+
+```json
+{
+  "workerRecovery": {
+    "enabled": true,
+    "intervalSeconds": 30,
+    "warnAfterSeconds": 600,
+    "criticalAfterSeconds": 1800
+  }
+}
+```
+
+O padrao de `enabled` e **false**. Reiniciar o console para carregar alteracoes
+de configuracao. Com a automacao desligada, o diagnostico e os alertas locais
+continuam ativos nos ambientes blue-green habilitados de DEV/HOM. Para pausar
+novas tentativas, definir `enabled=false` e reiniciar o console. Trabalhos,
+supervisores e uma passagem de recuperacao ja iniciada nao sao encerrados.
+
+O console tem uma thread por ambiente permitido, separada das requisicoes HTTP.
+Um mutex de monitor impede dois consoles de executar o mesmo ciclo simultaneamente.
+A CLI usa o mutex normal do deploy: ocupado significa tentativa adiada, sem
+concorrer com deploy ou recuperacao manual. A espera de drenagem foi separada
+do avanco da transacao: uma passagem nao fica esperando um job longo. Preflight
+e startup continuam limitados pelos timeouts existentes; a chamada do console
+tem limite de `2 * startupSeconds + 30` segundos, cobrindo preflight e readiness.
+Desligar o console pausa o agendamento,
+mas nao mata a CLI nem seus trabalhos. O proximo console retoma o journal.
+
+A passagem explicita, compartilhada com a automacao, e:
+
+```powershell
+python -m deploy.bluegreen.cli workers-reconcile --machine-config C:\LAB\machine.config.json --environment DEV
+```
+
+O console resolve a configuracao em `<baseDir>/machine.config.json` e executa a
+CLI com seu proprio Python, a partir do diretorio de operacoes. Distribuir os
+modulos novos junto com os demais arquivos de operacoes. A release da aplicacao
+deve conter o protocolo espelhado que acrescenta o horario imutavel de admissao.
+Os hashes anteriores sao verificados usando bytes originais, normalizando apenas
+CRLF; testes protegem as tres versoes revisadas anteriores. Nao editar releases
+em execucao nem afrouxar a verificacao para permitir arquivos desconhecidos.
+
+Somente uma transacao de sobreposicao ja aprovada pode avancar automaticamente.
+O destino deve coincidir com a versao web ativa, e os caminhos e identidades
+das geracoes devem pertencer ao mesmo ambiente. A operacao nao cria uma troca,
+nao escolhe outro SHA, nao habilita um supervisor parado intencionalmente e nao
+executa recuperacao ou rollback web. Apenas os campos de resumo dos workers no
+estado web sao atualizados, preservando slots, proxy, trafego e intencao web.
+
+Falhas transitorias de RPC mantem o mesmo ID de comando. Startup encerrado antes
+de readiness pode ser repetido depois da prova de encerramento. Interrupcoes
+transitorias de gravacao preservam a intencao para outra passagem. Candidata morta
+depois da readiness, configuracao alterada, journal invalido, falta de prova e
+transacoes do protocolo legado retornam `needs_operator`. Esse bloqueio permanece
+ate uma intervencao manual alterar a revisao do journal pelo fluxo normal de
+recuperacao. Inspecionar e corrigir a causa antes de usar o `recover` existente;
+nao editar journals, gerar IDs novos ou apagar registros para limpar o alerta.
+O `recover` tambem pode continuar bloqueado quando a prova ainda nao existir.
+
+O detalhe da implantacao apresenta admissao, readiness, versoes, servicos
+aguardando/transferidos e cada registro retido. Mostra PID e criacao, distinguindo
+processo dono vivo de trabalho comprovadamente vivo. IDs publicos dos registros
+sao derivados por hash: a capacidade herdada de admissao nao e exposta. A consulta
+de status e somente leitura e nao dispara uma passagem de recuperacao. Credenciais,
+configuracoes de robos, argumentos dos processos e caminhos privados nao integram
+o novo snapshot publico.
+
+Arquivos adicionais por ambiente/geracao:
+
+* `worker-recovery-status.json`: resultado da ultima passagem, motivo, revisao
+  que exige operador e ultimo avanco efetivo. Trafego da geracao nova, heartbeats
+  e consultas nao contam como avanco da drenagem antiga.
+* `worker-recovery-monitor.json`: agenda do console, observacoes iniciais para
+  registros legados sem horario e baselines auxiliares dos alertas.
+* `background/<id>/guardian-status.json`: heartbeat de cinco segundos, identidade
+  do acompanhamento e da arvore, e quantidade de processos contabilizados.
+
+O acompanhamento e classificado como ativo, iniciando, desatualizado apos quinze
+segundos, morto, desconhecido ou concluido por recibo valido. O PID e a criacao
+do acompanhamento sao registrados antes de liberar o supervisor. Heartbeat
+vencido ou nome de Job Object ausente **nao autorizam limpeza**. Um acompanhamento
+morto nao e recriado automaticamente, pois isso nao recuperaria a contabilidade.
+
+Perda comprovada do acompanhamento gera aviso imediato. Drenagem prolongada gera
+aviso apos dez minutos. Apenas impedimentos de seguranca/diagnostico persistentes
+escalam para critico apos trinta minutos; trabalho vivo ou registrado com dono
+vivo nao se torna critico apenas pela duracao. Eventos aparecem no monitoramento
+existente, na categoria deploy, e nos logs locais; nao ha notificacao externa.
+
+O SQLite de operacoes recebe a tabela aditiva `worker_alert_state`. Mudanca de
+severidade, episodio e evento de monitoramento sao gravados na mesma transacao.
+O banco conserva o inicio da condicao mesmo se o console morrer antes de publicar
+seu JSON. A repeticao ou reinicio nao duplica o alerta; a resolucao e registrada
+uma vez. Nenhuma migration ou alteracao do banco de negocio e necessaria.
+
+### Validacao da extensao
+
+Executar os testes novos `test_worker_reconciliation.py`,
+`test_worker_auto_integration.py` e `ops-console/tests/test_worker_recovery.py`,
+alem das regressoes anteriores, `lib/test_ops_store.py` e os testes Node do drawer.
+As integracoes novas usam configuracao DEV construida no teste, proxy em loopback,
+SQLite e processos sinteticos. Cobrem disputa de lock com deploy, duas instancias
+de console, parada do agendador, falha anterior a readiness, publicacao interrompida,
+guardian realmente encerrado, deduplicacao apos perda do JSON, isolamento do estado
+web, preservacao de journals invalidos e rejeicao de MAIN antes de qualquer I/O.
+
+Resultados da extensao, em 03/12/2026:
+
+| Conjunto | Resultado |
+|---|---:|
+| Protocolo, recuperacao, armazenamento, seguranca e console | 106 aprovados em 29,62 s |
+| Integracoes reais do supervisor e automacao DEV | 12 aprovados, incluidos na rodada de 116 testes em 284,90 s |
+| Aplicacao: SLA, drenagem e cancelamento com SQLite descartavel | 15 aprovados em 7,99 s |
+| Interface do drawer e regressoes de progresso | 7 aprovados |
+| Total de testes distintos | **140 aprovados** |
+
+As regressoes de observacao e alertas foram reexecutadas depois dos ajustes finais;
+nao ha testes pulados nessas rodadas. Avisos da aplicacao continuam restritos as
+depreciacoes existentes do Django/Selenium. `git diff --check` e a comparacao das
+copias do protocolo passaram. O commit adicional da aplicacao e `0f4baea4`, na
+copia isolada; o checkout original e suas alteracoes anteriores foram preservados.
+Evidencias das integracoes ficaram em `.local/worker-recovery-final-12/`; as
+regressoes finais em `.local/worker-recovery-verified-15/`.

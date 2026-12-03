@@ -2647,12 +2647,15 @@ def run_server(host: str, port: int, config_path: Path) -> None:
     server_automations.start_automation_runtime_bootstrap(config)
     server_monitoring.start_monitoring_collector(config)
     server_host.start_host_collector(config)
+    import server_worker_recovery
+    server_worker_recovery.start(config)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nEncerrando...")
         server.shutdown()
     finally:
+        server_worker_recovery.stop()
         server_host.stop_host_collector()
         server_monitoring.stop_monitoring_collector()
 

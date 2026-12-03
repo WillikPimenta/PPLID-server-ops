@@ -1,13 +1,14 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('build','prepare','activate','pipeline','promote','rollback','recover','status','cancel','shutdown','workers-start','workers-stop')][string]$Action,
+    [ValidateSet('build','prepare','activate','pipeline','promote','rollback','recover','status','cancel','shutdown','workers-start','workers-stop','workers-reconcile')][string]$Action,
     [Parameter(Mandatory = $true)][ValidateSet('MAIN','DEV','HOM')][string]$Environment,
     [string]$Sha = '',
     [string]$RunId = '',
     [string]$MachineConfig = ''
 )
 $ErrorActionPreference = 'Stop'
+if ($Action -eq 'workers-reconcile' -and $Environment -notin @('DEV', 'HOM')) { throw 'Worker reconciliation is restricted to DEV/HOM' }
 . (Join-Path (Split-Path $PSScriptRoot -Parent) 'lib\paths.ps1')
 if (-not $MachineConfig) { $MachineConfig = Get-PplidMachineConfigPath }
 $machine = Get-Content -LiteralPath $MachineConfig -Raw -Encoding UTF8 | ConvertFrom-Json

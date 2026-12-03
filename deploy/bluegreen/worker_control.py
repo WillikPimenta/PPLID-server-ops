@@ -12,7 +12,8 @@ CONTRACT = {'schemaVersion': 1, 'admission': 'app.core.worker_drain', 'shutdown'
 # Keep it accepted while an old web slot or supervisor remains pinned during
 # the rolling upgrade to non-daemon child watchers. Unknown edits still fail.
 PREVIOUS_PROTOCOL_SHA256 = '18eee816f5d506b77551ceba5645ef25045e5adf21479e1bcd33f211c2d747cd'
-PINNED_PROTOCOL_SHA256 = 'd293f7aa2cde78485c7f52fbdca308f78938f0f854bff1d41b6b873330774b5a'
+PINNED_PROTOCOL_SHA256 = 'c134669530467cfcab18de43857511cf1c7228ffe774bc6b1156e680cbf1a8ca'
+HANDOFF_PROTOCOL_SHA256 = '435978788fa8a797949af4464e942d93d5e3ddb8edf0a6aed8c83f46412b7f51'
 
 
 def controller(release, directory):
@@ -27,7 +28,7 @@ def controller(release, directory):
     canonical = Path(__file__).with_name('worker_protocol.py')
     normalize = lambda path: path.read_bytes().replace(b'\r\n', b'\n')
     supported = {hashlib.sha256(normalize(canonical)).hexdigest(), PREVIOUS_PROTOCOL_SHA256,
-                 PINNED_PROTOCOL_SHA256}
+                     PINNED_PROTOCOL_SHA256, HANDOFF_PROTOCOL_SHA256}
     if hashlib.sha256(normalize(source)).hexdigest() not in supported:
         raise RuntimeError('Application worker protocol differs from the reviewed ops version')
     bridge = release / 'backend/apps/automacoes/supervisor_control.py'

@@ -808,6 +808,58 @@ def insert_monitor_event(
         return int(cur.lastrowid)
 
 
+def sync_worker_alerts(environment, generation, alerts, *, recorded_at=None, db_path=None):
+    """Persist alert transitions and events atomically, including across restarts."""
+    if environment not in ('DEV', 'HOM'):
+        raise ValueError('Worker alerts are restricted to DEV/HOM')
+    ts = recorded_at or _utc_now_iso()
+    emitted = []
+    with closing(get_connection(db_path)) as conn, conn:
+        conn.execute('BEGIN IMMEDIATE')
+        conn.execute('''CREATE TABLE IF NOT EXISTS worker_alert_state (
+            environment TEXT NOT NULL, generation TEXT NOT NULL, alert_key TEXT NOT NULL,
+            severity TEXT NOT NULL, active INTEGER NOT NULL, episode INTEGER NOT NULL,
+            first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+            PRIMARY KEY(environment, generation, alert_key))''')
+        rows = conn.execute('SELECT * FROM worker_alert_state WHERE environment=?', (environment,)).fetchall()
+        previous = {(r['generation'], r['alert_key']): dict(r) for r in rows}
+        current = {(generation, a['key']): a for a in alerts}
+        def event(severity, title, detail):
+            conn.execute('''INSERT INTO monitor_events(environment,severity,category,title,detail,recorded_at)
+                            VALUES(?,?,'deploy',?,?,?)''', (environment, severity, title, detail, ts))
+            emitted.append({'severity': severity, 'title': title})
+        for (gen, key), alert in current.items():
+            old = previous.get((gen, key))
+            changed = not old or not old['active'] or old['severity'] != alert['severity']
+            if changed:
+                event(alert['severity'], alert['title'], alert.get('detail'))
+            episode = (old['episode'] if old else 0) + int(not old or not old['active'])
+            first = (old['first_seen'] if old and old['active'] else
+                     datetime.fromtimestamp(alert['since'], timezone.utc).isoformat() if alert.get('since') is not None else ts)
+            conn.execute('''INSERT OR REPLACE INTO worker_alert_state
+                (environment,generation,alert_key,severity,active,episode,first_seen,last_seen)
+                VALUES(?,?,?,?,1,?,?,?)''', (environment, gen, key, alert['severity'], episode, first, ts))
+        for (gen, key), old in previous.items():
+            if old['active'] and (gen, key) not in current:
+                event('info', 'Bloqueio de workers resolvido: ' + key, None)
+                conn.execute('''UPDATE worker_alert_state SET active=0,last_seen=?
+                    WHERE environment=? AND generation=? AND alert_key=?''', (ts, environment, gen, key))
+    return emitted
+
+
+def worker_alert_baselines(environment, generation, *, db_path=None):
+    """The database remains authoritative if the monitor crashes before its JSON write."""
+    if environment not in ('DEV', 'HOM'):
+        raise ValueError('Worker alerts are restricted to DEV/HOM')
+    with closing(get_connection(db_path)) as conn:
+        if not conn.execute("SELECT name FROM sqlite_master WHERE name='worker_alert_state'").fetchone():
+            return {}
+        rows = conn.execute('''SELECT alert_key,active,first_seen FROM worker_alert_state
+                               WHERE environment=? AND generation=?''', (environment, generation)).fetchall()
+    return {r['alert_key']: datetime.fromisoformat(r['first_seen'].replace('Z', '+00:00')).timestamp()
+            if r['active'] else None for r in rows}
+
+
 def query_monitor_series(
     environment: str,
     metric_key: str,

@@ -3,6 +3,28 @@
   window.OpsConsole = window.OpsConsole || {};
   const OC = window.OpsConsole;
 
+  OC.workerDrainHtml = function (snapshot) {
+    if (!snapshot) return "";
+    const esc = OC.escapeHtml;
+    const blockers = snapshot.blockers || [];
+    const recovery = snapshot.recovery || {};
+    const at = value => value == null ? "—" : new Date(value * 1000).toLocaleString("pt-BR");
+    const states = { pending: "Aguardando trabalho ou limpeza", complete: "Concluída",
+      needs_operator: "Intervenção necessária", deferred: "Tentativa adiada", unchanged: "Sem troca pendente" };
+    const rows = blockers.map(item => `<li><strong>${esc(item.message)}</strong>
+      ${item.kind ? `<span>${esc(item.kind)} · registro ${esc(item.recordId)}</span>` : ""}
+      ${item.owner?.pid ? `<span>PID ${esc(item.owner.pid)} · criação ${esc(at(item.owner.created))} · ${esc(item.owner.state)}</span>` : ""}
+      ${item.ageSeconds != null ? `<span>${item.ageBasis === "admitted" ? "Admitido há" : "Observado há"} ${esc(Math.floor(item.ageSeconds))} s</span>` : ""}</li>`).join("");
+    return `<details class="worker-drain-detail"><summary>Workers: ${esc(blockers.length)} bloqueador(es)</summary>
+      <p>Portal e workers têm estados independentes. Admissão: <code>${esc(snapshot.admissionInstanceId || "—")}</code> · ${esc(snapshot.admissionPhase || "desconhecida")}</p>
+      <p>Versão anterior: ${esc(snapshot.fromSha || "—")} · destino: ${esc(snapshot.toSha || snapshot.current?.sha || "—")} · nova pronta: ${snapshot.current?.ready ? "sim" : "não confirmada"}</p>
+      <p>Recuperação automática: ${recovery.enabled ? "ativada" : "desativada"} · ${esc(states[recovery.outcome] || "Sem tentativa registrada")}</p>
+      <p>Última tentativa: ${esc(at(recovery.lastAttemptAt))} · último avanço: ${esc(at(recovery.lastProgressAt))} · próxima tentativa: ${esc(at(recovery.nextAttemptAt))}</p>
+      <p>Serviços aguardando: ${esc((snapshot.servicesPending || []).join(", ") || "nenhum")} · transferidos: ${esc((snapshot.servicesTransferred || []).join(", ") || "nenhum")}</p>
+      <p>Acompanhamento: ${esc((snapshot.guardians || []).map(g => `${g.instanceId}: ${g.state}`).join("; ") || "sem registro")}</p>
+      ${rows ? `<ul>${rows}</ul>` : "<p>Nenhum registro de trabalho bloqueador identificado nesta leitura.</p>"}</details>`;
+  };
+
   OC.deployDrawerEnv = null;
   OC.deployDrawerPollTimer = null;
   OC.deployDrawerState = {
@@ -257,6 +279,7 @@
         ${blueGreenMeta}
         ${blueGreen?.background ? `<p>Supervisor registrado: <code>${OC.escapeHtml(blueGreen.background.sha || "—")}</code> · ${OC.escapeHtml(blueGreen.background.phase || "desconhecido")}</p>` : ""}
         ${blueGreen?.workerUpdate ? `<p>Atualização dos workers: <strong>${OC.escapeHtml(blueGreen.workerUpdate.phase || "—")}</strong> · ${OC.escapeHtml(blueGreen.workerUpdate.step || "—")}${blueGreen.workerUpdate.lastError ? ` · ${OC.escapeHtml(blueGreen.workerUpdate.lastError)}` : ""}</p>` : ""}
+        ${OC.workerDrainHtml(blueGreen?.workerDrain)}
         ${OC.deployNowPanelHtml(envName, data, cached)}
         <p class="deploy-drawer-message">${OC.escapeHtml(summary.message || (isFailed ? "Deploy falhou." : "Deploy em andamento."))}</p>
         <div class="deploy-drawer-meta">

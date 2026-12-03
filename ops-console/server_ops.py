@@ -57,6 +57,13 @@ def bluegreen_status(config: dict[str, Any], env_name: str) -> dict[str, Any] | 
                     result[field] = {key: value.get(key) for key in allowed}
                 except (OSError, ValueError, TypeError, AttributeError):
                     result[field] = {"phase": "unavailable"}
+        if env_name in ('DEV', 'HOM'):
+            # Inspection is strictly read-only and uses the same public allowlist as CLI.
+            ops_root = Path(__file__).resolve().parents[1]
+            if str(ops_root) not in sys.path:
+                sys.path.insert(0, str(ops_root))
+            from deploy.bluegreen.worker_diagnostics import public_snapshot
+            result['workerDrain'] = public_snapshot(path.parent)
         return result
     except (OSError, ValueError, KeyError):
         return {"strategy": "blueGreen", "phase": "unavailable", "error": "Estado blue-green indisponivel; use recovery."}

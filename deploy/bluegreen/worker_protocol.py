@@ -233,7 +233,8 @@ class Controller:
             token = uuid.uuid4().hex
             path = self.units / (token + '.json')
             _write(path, {'token': token, 'kind': kind, 'instanceId': state['instanceId'], 'group': self.owner_group,
-                          'owner': _identity(os.getpid()), 'parentToken': _inherited_token})
+                          'owner': _identity(os.getpid()), 'parentToken': _inherited_token,
+                          'admittedAt': time.time()})
             return Lease(self, path, token)
 
     def status(self):

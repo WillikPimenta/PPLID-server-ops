@@ -50,7 +50,7 @@ def owns_pid(record: dict, process_id: int) -> bool:
 
 
 def launch(command: list[str], log: Path, *, cwd: Path | None = None, env=None,
-           job_name=None, bound=None, accounting_path=None):
+           job_name=None, bound=None, accounting_path=None, guardian_status_path=None, witness_bound=None):
     log.parent.mkdir(parents=True, exist_ok=True)
     group = None
     if job_name:
@@ -72,13 +72,16 @@ def launch(command: list[str], log: Path, *, cwd: Path | None = None, env=None,
                     # This witness is deliberately outside the work's Job Object.
                     # Its inherited handle survives both supervisor and CLI exit.
                     with log.open('ab', buffering=0) as output:
-                        subprocess.Popen([sys.executable, str(Path(__file__).with_name('job_guardian.py')),
+                        witness = subprocess.Popen([sys.executable, str(Path(__file__).with_name('job_guardian.py')),
                                           '--handle', str(group.handle), '--receipt', str(receipt),
+                                          '--status', str(guardian_status_path or receipt.with_suffix('.status.json')),
                                           '--job', job_name, '--pid', str(actual['pid']),
                                           '--created', str(actual['created'])],
                                          startupinfo=startup, close_fds=True, stdin=subprocess.DEVNULL,
                                          stdout=output, stderr=subprocess.STDOUT,
                                          creationflags=subprocess.CREATE_NO_WINDOW)
+                        if witness_bound:
+                            witness_bound(identity(witness.pid))
                 finally:
                     os.set_handle_inheritable(group.handle, False)
                 bound(actual)

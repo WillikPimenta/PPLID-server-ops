@@ -99,9 +99,16 @@ def main():
                 status = control.status()
                 status['units'] = [u for u in status['units'] if u.get('instanceId', spec['instanceId']) == spec['instanceId']]
                 children = psutil.Process().children(recursive=True)
+                child_identities = []
+                for child in children:
+                    try:
+                        child_identities.append({'pid': child.pid, 'created': child.create_time()})
+                    except psutil.NoSuchProcess:
+                        continue
                 write_json(Path(spec["drainStatusFile"]), {
                     'phase': 'draining', 'instanceId': spec['instanceId'],
                     'units': status['units'], 'remainingChildPids': [p.pid for p in children],
+                    'remainingChildren': child_identities, 'sampledAt': time.time(),
                     'startupError': startup_error})
                 if not status['units'] and not children:
                     update_file = Path(spec['workerControlDir']).parent / 'worker-update.json'

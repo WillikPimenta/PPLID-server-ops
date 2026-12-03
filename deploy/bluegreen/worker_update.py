@@ -91,6 +91,7 @@ class WorkerUpdate:
             value['robots'] = sorted(selected)
             value['snapshotBlob'] = _seal({mode: configs[mode] for mode in selected})
             value['checkpointVerified'] = False
+            value.setdefault('drainStartedAt', utc())
             # Intent reaches disk before closing admission. On restart while
             # admission is still open, take a fresh checkpoint instead of using
             # intent that predates intervening user activity.
@@ -138,7 +139,7 @@ class WorkerUpdate:
             if not running:
                 raise RuntimeError('Resumed robot is not running; outcome requires diagnosis: ' + mode)
 
-    def rotate(self, sha, run_id=''):
+    def rotate(self, sha, run_id='', *, once=False):
         if not self.background.exists():
             if self.path.exists() and read_json(self.path).get('phase') != 'complete':
                 raise RuntimeError('Background journal is missing during an unfinished update; preserve worker admission and inspect')
@@ -171,7 +172,7 @@ class WorkerUpdate:
         try:
             step = value['step']
             if value.get('overlap'):
-                return self.rotate_overlap(value)
+                return self.rotate_overlap(value, once=once)
             if step not in ('planned', 'quiescing') and value.get('checkpointVerified') is not True:
                 raise RuntimeError('Post-closure robot intent was not verified; automatic resume refused')
             if step in ('planned', 'quiescing'):
@@ -246,7 +247,10 @@ class WorkerUpdate:
             atomic_json(self.path, value)
             raise RuntimeError('Portal remains available; background update blocked: ' + str(error)) from error
 
-    def rotate_overlap(self, value):
+    def advance_once(self, sha, run_id=''):
+        return self.rotate(sha, run_id, once=True)
+
+    def rotate_overlap(self, value, *, once=False):
         """Fence old admission, publish a ready successor, transfer released services.
 
         The old generation retains every running unit. New queue claims use the
@@ -273,6 +277,9 @@ class WorkerUpdate:
         target = value['targetRecord']
         self.manager.wait_background(target)
         atomic_json(self.background, target)
+        if once:
+            value['phase'] = 'draining'
+            self.save(value)
         configs = _unseal(value['snapshotBlob'])
         current = self.call(target['instanceId'], 'robots', 'robot_configs')
         if any(current.get(mode) != config for mode, config in configs.items()):
@@ -304,9 +311,14 @@ class WorkerUpdate:
                 value.pop('pendingCommand', None)
                 self.save(value)
             if not units and len(value['resumed']) == len(value['robots']):
-                self.manager.workers_stop(record=old)
+                stopped = (self.manager.workers_stop(record=old, wait=False) if once
+                           else self.manager.workers_stop(record=old))
+                if once and stopped.get('phase') != 'stopped':
+                    return summary(value)
                 self.verify_target(value)
                 self.save(value, 'complete')
+                return summary(value)
+            if once:
                 return summary(value)
             if time.monotonic() >= deadline:
                 raise RuntimeError('Successor accepting new work; predecessor still draining; repeat recovery')

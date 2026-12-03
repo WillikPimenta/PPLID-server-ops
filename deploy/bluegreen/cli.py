@@ -130,13 +130,15 @@ def pipeline(config, manager, sha, run_id, *, build_only=False):
 
 def main():
     parser = argparse.ArgumentParser(description="Opt-in blue-green operations; never installs services")
-    parser.add_argument("action", choices=("build", "prepare", "activate", "pipeline", "promote", "rollback", "recover", "status", "cancel", "shutdown", "workers-start", "workers-stop"))
+    parser.add_argument("action", choices=("build", "prepare", "activate", "pipeline", "promote", "rollback", "recover", "status", "cancel", "shutdown", "workers-start", "workers-stop", "workers-reconcile"))
     parser.add_argument("--machine-config", type=Path, default=os.environ.get("OPS_MACHINE_CONFIG"))
     parser.add_argument("--environment", choices=("MAIN", "DEV", "HOM"), required=True)
     parser.add_argument("--sha", default="")
     parser.add_argument("--run-id", default="")
     args = parser.parse_args()
     try:
+        if args.action == 'workers-reconcile' and args.environment not in ('DEV', 'HOM'):
+            raise ValueError('Worker reconciliation is restricted to DEV/HOM')
         if not args.machine_config:
             raise ValueError("Pass an explicit --machine-config (or OPS_MACHINE_CONFIG)")
         config = Config.load(Path(args.machine_config), args.environment)
@@ -150,6 +152,9 @@ def main():
             if update_path.exists():
                 result['workerUpdate'] = summary(read_json(update_path))
             result['databaseConnectionBudget'] = config.connection_budget
+            if args.environment in ('DEV', 'HOM'):
+                from .worker_diagnostics import public_snapshot
+                result['workerDrain'] = public_snapshot(config.directory)
         elif args.action == "cancel":
             # Cooperative request intentionally does not acquire the mutex
             # currently held by the deploy. Never taskkill a process tree.
@@ -175,6 +180,9 @@ def main():
                     result = manager.workers_start(args.sha)
                 elif args.action == "workers-stop":
                     result = manager.workers_stop()
+                elif args.action == 'workers-reconcile':
+                    from .worker_recovery import reconcile_once
+                    result = reconcile_once(manager)
                 else:
                     result = manager.recover()
         print(json.dumps({"ok": True, "state": result}, ensure_ascii=False))
