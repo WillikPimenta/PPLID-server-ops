@@ -40,6 +40,20 @@ def stamp():
     return (datetime.now(timezone.utc) - timedelta(hours=1)).replace(microsecond=706000)
 
 
+def test_source_paths_include_configured_bluegreen_logs(evidence, tmp_path):
+    config, _, legacy = evidence
+    deploy = tmp_path / 'deploy'
+    slot = deploy / 'MAIN' / 'bluegreen' / 'instances' / 'slot' / 'waitress.queue.log'
+    slot.parent.mkdir(parents=True)
+    slot.touch()
+
+    assert cg.source_paths(config, 'MAIN')[-1] == legacy
+    config['deployDir'] = str(deploy)
+    assert cg.source_paths(config, 'MAIN')[-4:] == [
+        slot.with_suffix(f'.log.{index}') for index in (3, 2, 1)
+    ] + [slot]
+
+
 def test_real_snapshot_transition_and_offline_export(evidence):
     config, db, file = evidence
     at = stamp()

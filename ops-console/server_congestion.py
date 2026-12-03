@@ -84,7 +84,13 @@ def settings(config):
 def source_paths(config, env):
     import server_monitoring as monitoring
     base = next(path for _, stream, path in monitoring._service_log_sources(config, env) if stream == 'queue')
-    return [Path(f'{base}.{n}') for n in (3, 2, 1)] + [base]
+    bases = [base]
+    if deploy_dir := config.get('deployDir'):
+        instances = Path(deploy_dir) / env / 'bluegreen' / 'instances'
+        bases.extend(sorted(instances.glob('*/waitress.queue.log')))
+    return [path for log in bases for path in (
+        Path(f'{log}.3'), Path(f'{log}.2'), Path(f'{log}.1'), log
+    )]
 
 
 def _int(value, maximum=2**53 - 1):
