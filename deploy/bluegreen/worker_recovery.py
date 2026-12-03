@@ -30,6 +30,8 @@ def progress_signature(directory):
 
 def validate_intent(manager, value):
     config = manager.config
+    if value.get('operatorCancelled'):
+        raise ValueError('operator_cancelled')
     if value.get('schemaVersion') != 1 or not value.get('overlap'):
         raise ValueError('legacy_transaction')
     if not value.get('id') or not value.get('toSha'):
@@ -129,7 +131,7 @@ def reconcile_once(manager, *, now=None):
         state['reason'] = ('transient_storage' if storage_retry else 'transient_executor' if transient else 'startup_failed' if startup_retry
                            else str(error) if isinstance(error, ValueError) and str(error) in (
                                'legacy_transaction', 'web_version_changed', 'invalid_journal',
-                               'supervisor_intentionally_stopped') else 'unconfirmed_worker_state')
+                               'supervisor_intentionally_stopped', 'operator_cancelled') else 'unconfirmed_worker_state')
         revision = current.get('updatedAt')
     if state['outcome'] == 'needs_operator':
         state['operatorBlockAtRevision'] = revision

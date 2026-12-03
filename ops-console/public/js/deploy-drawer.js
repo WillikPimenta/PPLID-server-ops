@@ -9,7 +9,7 @@
     const blockers = snapshot.blockers || [];
     const recovery = snapshot.recovery || {};
     const at = value => value == null ? "—" : new Date(value * 1000).toLocaleString("pt-BR");
-    const states = { pending: "Aguardando trabalho ou limpeza", complete: "Concluída",
+    const states = { pending: "Aguardando trabalho ou limpeza", complete: "Concluída", paused: "Pausada pelo operador",
       needs_operator: "Intervenção necessária", deferred: "Tentativa adiada", unchanged: "Sem troca pendente" };
     const rows = blockers.map(item => `<li><strong>${esc(item.message)}</strong>
       ${item.kind ? `<span>${esc(item.kind)} · registro ${esc(item.recordId)}</span>` : ""}
@@ -280,6 +280,7 @@
         ${blueGreen?.background ? `<p>Supervisor registrado: <code>${OC.escapeHtml(blueGreen.background.sha || "—")}</code> · ${OC.escapeHtml(blueGreen.background.phase || "desconhecido")}</p>` : ""}
         ${blueGreen?.workerUpdate ? `<p>Atualização dos workers: <strong>${OC.escapeHtml(blueGreen.workerUpdate.phase || "—")}</strong> · ${OC.escapeHtml(blueGreen.workerUpdate.step || "—")}${blueGreen.workerUpdate.lastError ? ` · ${OC.escapeHtml(blueGreen.workerUpdate.lastError)}` : ""}</p>` : ""}
         ${OC.workerDrainHtml(blueGreen?.workerDrain)}
+        ${OC.supervisorControlsHtml?.(envName, blueGreen, data.enabled === false || data.displayPhase === 'deploying') || ''}
         ${OC.deployNowPanelHtml(envName, data, cached)}
         <p class="deploy-drawer-message">${OC.escapeHtml(summary.message || (isFailed ? "Deploy falhou." : "Deploy em andamento."))}</p>
         <div class="deploy-drawer-meta">
@@ -329,6 +330,7 @@
     });
 
     OC.bindTimelineLogScroll(body, "drawer:");
+    OC.bindSupervisorControls?.(body, envName);
   };
 
   OC.mergeRunLogData = function mergeRunLogData(prev, incoming) {

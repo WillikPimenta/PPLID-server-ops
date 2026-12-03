@@ -104,6 +104,66 @@
     }
   };
 
+  const supervisorIds = new Map();
+  OC.supervisorActionResults = {};
+  OC.supervisorResultText = function (result) {
+    const counts = result.counts || {};
+    const details = Object.keys(counts).length ? ` BI cancelados: ${counts.biCancelled || 0}; interrompidos: ${counts.biInterrupted || 0}; bloqueados: ${counts.biBlocked || 0}. Robôs sinalizados: ${counts.robotsSignalled || 0}; bloqueados: ${counts.robotsBlocked || 0}. Nativos com parada solicitada: ${counts.nativeStopsRequested || 0}; pendentes: ${counts.nativePending || 0}; bloqueados: ${counts.nativeBlocked || 0}. Registros sem confirmação: ${counts.unconfirmedRecords || 0}.` : '';
+    return (result.message || 'Acao continua no servidor; repita para acompanhar a mesma solicitacao.') + details;
+  };
+  OC.supervisorControlsHtml = function (env, blueGreen, disabled = false) {
+    if (!blueGreen) return "";
+    let last = OC.supervisorActionResults[env];
+    try { last = last || JSON.parse(window.sessionStorage.getItem('pplid-supervisor-result:' + env) || 'null'); } catch { /* storage unavailable */ }
+    return `<div class="drawer-service-actions"><span class="drawer-actions-label">Supervisor:</span>
+      ${[['start', 'Ligar supervisor'], ['restart', 'Reiniciar supervisor'], ['cancel-all', 'Cancelar todos os trabalhos']].map(([op, label]) =>
+        `<button type="button" class="btn ${op === 'cancel-all' ? 'btn-danger' : 'btn-secondary'} btn-sm" data-supervisor-operation="${op}" ${disabled ? 'disabled' : ''}>${label}</button>`).join('')}
+      <p class="drawer-hint">Somente workers de ${OC.escapeHtml(env)}. Sem build ou troca do portal. Cancelar fecha a admissão e pode deixar gravações parciais.</p>
+      ${last ? `<p class="drawer-hint" role="status">Última solicitação neste navegador: ${OC.escapeHtml(OC.supervisorResultText(last))}</p>` : ''}</div>`;
+  };
+  OC.runSupervisorAction = async function (env, operation) {
+    const key = env + ':' + operation;
+    const message = operation === 'cancel-all'
+      ? `Cancelar a fila BI e os robôs de ${env}? Novas admissões serão fechadas e o supervisor ficará em drenagem. Execuções interrompidas podem ter gravações parciais. Casos sem prova serão informados como bloqueados.`
+      : operation === 'restart' ? `Reiniciar somente o supervisor de ${env}, na mesma versão, após drenar os trabalhos? Sem deploy do portal.`
+      : `Ligar somente o supervisor de ${env}, na versão registrada? Sem deploy do portal.`;
+    if (!OC.confirmAction(message)) return null;
+    let id = supervisorIds.get(key);
+    const storageKey = 'pplid-supervisor:' + key;
+    try { id = id || window.sessionStorage.getItem(storageKey); } catch { /* storage unavailable */ }
+    if (!id) {
+      id = Array.from(window.crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+      supervisorIds.set(key, id);
+      try { window.sessionStorage.setItem(storageKey, id); } catch { /* storage unavailable */ }
+    }
+    let result = await OC.postAction(`/api/v1/actions/supervisor/${env}`, {operation, commandId: id, confirmed: true});
+    const deadline = Date.now() + 180000;
+    while (!['complete', 'partial', 'blocked'].includes(result.phase) && Date.now() < deadline) {
+      if (result.ok === false) throw new Error(result.error || 'Acao nao aceita.');
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      result = await OC.fetchJson(`/api/v1/supervisor/${env}?commandId=${id}`);
+    }
+    const terminal = ['complete', 'partial', 'blocked'].includes(result.phase);
+    if (terminal) {
+      supervisorIds.delete(key);
+      try { window.sessionStorage.removeItem(storageKey); } catch { /* storage unavailable */ }
+    }
+    OC.supervisorActionResults[env] = result;
+    try { window.sessionStorage.setItem('pplid-supervisor-result:' + env, JSON.stringify(result)); } catch { /* storage unavailable */ }
+    OC.showToast(OC.supervisorResultText(result),
+      result.phase === 'complete' ? 'success' : 'warn');
+    OC.refresh?.();
+    return result;
+  };
+  OC.bindSupervisorControls = function (root, env) {
+    root.querySelectorAll('[data-supervisor-operation]').forEach(btn => {
+      if (btn.dataset.supervisorBound) return;
+      btn.dataset.supervisorBound = '1';
+      btn.addEventListener('click', () => OC.withActionButton(btn,
+        () => OC.runSupervisorAction(env, btn.getAttribute('data-supervisor-operation'))));
+    });
+  };
+
   OC.showToast = function showToast(message, type = "info") {
     let host = document.getElementById("toast-host");
     if (!host) {

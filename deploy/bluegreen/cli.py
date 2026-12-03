@@ -130,11 +130,15 @@ def pipeline(config, manager, sha, run_id, *, build_only=False):
 
 def main():
     parser = argparse.ArgumentParser(description="Opt-in blue-green operations; never installs services")
-    parser.add_argument("action", choices=("build", "prepare", "activate", "pipeline", "promote", "rollback", "recover", "status", "cancel", "shutdown", "workers-start", "workers-stop", "workers-reconcile"))
+    parser.add_argument("action", choices=("build", "prepare", "activate", "pipeline", "promote", "rollback", "recover", "status", "cancel", "shutdown", "workers-start", "workers-stop", "workers-reconcile", "supervisor-action"))
     parser.add_argument("--machine-config", type=Path, default=os.environ.get("OPS_MACHINE_CONFIG"))
     parser.add_argument("--environment", choices=("MAIN", "DEV", "HOM"), required=True)
     parser.add_argument("--sha", default="")
     parser.add_argument("--run-id", default="")
+    parser.add_argument('--operation', choices=('start', 'restart', 'cancel-all'))
+    parser.add_argument('--command-id', default='')
+    parser.add_argument('--expected-instance', default='')
+    parser.add_argument('--requested-at', default='')
     args = parser.parse_args()
     try:
         if args.action == 'workers-reconcile' and args.environment not in ('DEV', 'HOM'):
@@ -183,6 +187,13 @@ def main():
                 elif args.action == 'workers-reconcile':
                     from .worker_recovery import reconcile_once
                     result = reconcile_once(manager)
+                elif args.action == 'supervisor-action':
+                    from .supervisor_actions import advance, queue_adapter, native_adapter
+                    result = advance(manager, args.operation, args.command_id,
+                                     expected_instance=args.expected_instance or None,
+                                     queue_cancel=queue_adapter(config),
+                                     native_cancel=native_adapter(config) if args.operation == 'cancel-all' else None,
+                                     requested_at=args.requested_at or None)
                 else:
                     result = manager.recover()
         print(json.dumps({"ok": True, "state": result}, ensure_ascii=False))

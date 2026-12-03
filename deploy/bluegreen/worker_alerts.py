@@ -10,6 +10,8 @@ def alerts_for(snapshot, settings, previous=None, *, now):
     critical = settings.get('criticalAfterSeconds', 1800)
     groups = {}
     for blocker in snapshot['blockers']:
+        if blocker['code'] == 'operator_cancelled':
+            continue
         key = blocker['code'] + ':' + str(blocker.get('instanceId', 'transaction'))
         groups.setdefault(key, []).append(blocker)
     for key, blockers in groups.items():
@@ -27,7 +29,7 @@ def alerts_for(snapshot, settings, previous=None, *, now):
                        'title': 'Workers: ' + MESSAGES[code],
                        'detail': f'{len(blockers)} registro(s); geracao {blockers[0].get("instanceId", "transacao")}; '
                                  f'condicao observada ha {int(age)} s.'})
-    if snapshot.get('drainAgeSeconds', 0) >= warn and not groups:
+    if snapshot.get('drainAgeSeconds', 0) >= warn and not groups and not snapshot.get('operatorCancelled'):
         key = 'draining:transaction'
         first_seen[key] = previous.get(key, now)
         alerts.append({'key': key, 'severity': 'warn', 'since': first_seen[key], 'title': 'Workers: drenagem prolongada',

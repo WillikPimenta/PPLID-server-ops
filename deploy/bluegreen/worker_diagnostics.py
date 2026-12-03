@@ -25,6 +25,7 @@ MESSAGES = {
     'executor_unavailable': 'Comando ao executor sem resultado confirmado; mesmo ID sera reutilizado.',
     'recovery_unavailable': 'Execucao da recuperacao indisponivel; verificar o console.',
     'recovery_deferred_lock': 'Recuperacao adiada: lock de implantacao ocupado.',
+    'operator_cancelled': 'Trabalhos cancelados pelo operador; retomada automatica pausada.',
 }
 
 
@@ -129,6 +130,11 @@ def diagnose(directory, *, now=None):
         from .worker_update import RESUMABLE
         result['servicesPending'] = [m for m in result['servicesPending'] if m in RESUMABLE]
         result['servicesTransferred'] = [m for m in result['servicesTransferred'] if m in RESUMABLE]
+        if value.get('operatorCancelled'):
+            result['operatorCancelled'] = True
+            result['servicesPending'] = []
+            result['recovery']['outcome'] = 'paused'
+            blocker('operator_cancelled', 'operator:' + str(value.get('id')))
         if pending:
             start_key = 'drain:' + str(value.get('id'))
             since = value.get('drainStartedAt') or observed.get(start_key, now)
@@ -220,7 +226,7 @@ def diagnose(directory, *, now=None):
                     owner=owner, child=child, since=timestamp(since),
                     ageSeconds=max(0, now - timestamp(since)),
                     ageBasis='admitted' if unit.get('admittedAt') else 'observed')
-        if recovery.get('outcome') == 'needs_operator' and pending:
+        if recovery.get('outcome') == 'needs_operator' and pending and not value.get('operatorCancelled'):
             blocker('needs_operator', 'recovery:' + str(value.get('id')))
         if recovery.get('reason') == 'transient_storage' and pending:
             blocker('recovery_storage_error', 'storage:' + str(value.get('id')))

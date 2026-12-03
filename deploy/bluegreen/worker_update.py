@@ -170,6 +170,8 @@ class WorkerUpdate:
                 value['overlap'] = True
             self.save(value)
         try:
+            if value.get('operatorCancelled'):
+                raise RuntimeError('Operator cancelled worker work; automatic resume is forbidden')
             step = value['step']
             if value.get('overlap'):
                 return self.rotate_overlap(value, once=once)
