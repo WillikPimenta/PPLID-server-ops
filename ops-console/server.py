@@ -1931,6 +1931,20 @@ class OpsConsoleHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Bloqueado ou nao autenticado"}, status=401)
                 return
             body = self._read_json_body()
+            orphan_prefix = '/api/v1/actions/supervisor/'
+            if path.startswith(orphan_prefix) and path.endswith('/orphan-records/archive'):
+                import server_orphan_records
+                env = path[len(orphan_prefix):].split('/')[0].upper()
+                operator = self._session_username()
+                try:
+                    result = server_orphan_records.run(self.config, env, operator, body)
+                    server_ops.audit_log(self.config, operator, 'orphan_record_request',
+                                         f"env={env} id={body.get('commandId')} result={result.get('result')}")
+                    self._send_json({'ok': True, **result})
+                except Exception:
+                    server_ops.audit_log(self.config, operator, 'orphan_record_refused', f'env={env}')
+                    self._send_json({'ok': False, 'error': 'Registro preservado: evidencia insuficiente, operacao concorrente ou banco indisponivel.'}, status=409)
+                return
             if path == "/api/v1/actions/promote":
                 self._handle_action_promote(body)
                 return
@@ -1998,6 +2012,14 @@ class OpsConsoleHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith('/api/v1/supervisor/'):
+            if path.endswith('/orphan-records'):
+                import server_orphan_records
+                env = path[len('/api/v1/supervisor/'):].split('/')[0].upper()
+                try:
+                    self._send_json(server_orphan_records.run(self.config, env, self._session_username()))
+                except Exception:
+                    self._send_json({'error': 'Consulta indisponivel; nenhuma recuperacao executada.'}, status=409)
+                return
             import server_supervisor
             env_name = path.removeprefix('/api/v1/supervisor/').strip('/').upper()
             command_id = (parse_qs(parsed.query).get('commandId') or [''])[0]
@@ -2662,6 +2684,8 @@ def run_server(host: str, port: int, config_path: Path) -> None:
     config["_configPath"] = str(config_path)
     OpsConsoleHandler.config = config
     OpsConsoleHandler.config_path = config_path
+    import server_attempts
+    server_attempts.reconcile(config)
 
     server = ThreadingHTTPServer((host, port), OpsConsoleHandler)
     lan_ip = config.get("lanIp", host)

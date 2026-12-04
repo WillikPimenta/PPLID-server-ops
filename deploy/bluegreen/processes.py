@@ -20,7 +20,7 @@ def identity(process_id: int) -> dict:
 def owned(record: dict) -> psutil.Process | None:
     try:
         process = psutil.Process(record["pid"])
-        if abs(process.create_time() - record["created"]) > .01:
+        if process.create_time() != record["created"]:
             return None
         if os.path.normcase(process.exe()) != os.path.normcase(record["exe"]):
             return None

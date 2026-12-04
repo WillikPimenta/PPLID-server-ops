@@ -280,6 +280,9 @@
         ${blueGreen?.background ? `<p>Supervisor registrado: <code>${OC.escapeHtml(blueGreen.background.sha || "—")}</code> · ${OC.escapeHtml(blueGreen.background.phase || "desconhecido")}</p>` : ""}
         ${blueGreen?.workerUpdate ? `<p>Atualização dos workers: <strong>${OC.escapeHtml(blueGreen.workerUpdate.phase || "—")}</strong> · ${OC.escapeHtml(blueGreen.workerUpdate.step || "—")}${blueGreen.workerUpdate.lastError ? ` · ${OC.escapeHtml(blueGreen.workerUpdate.lastError)}` : ""}</p>` : ""}
         ${OC.workerDrainHtml(blueGreen?.workerDrain)}
+        ${blueGreen?.schemaDeployment ? `<p>Banco e manutenção: <strong>${OC.escapeHtml(blueGreen.schemaDeployment.phase)}</strong> · versão ${OC.escapeHtml(blueGreen.schemaDeployment.sha)}${blueGreen.schemaDeployment.lastError ? ` · ${OC.escapeHtml(blueGreen.schemaDeployment.lastError)}` : ''}</p>` : ''}
+        ${blueGreen?.schemaDeployment?.deadlineAt && blueGreen.schemaDeployment.processPhase === 'running' ? `<p>Prazo do migrador: até ${Math.max(0, Math.ceil(blueGreen.schemaDeployment.deadlineAt - Date.now() / 1000))} s restantes.</p>` : ''}
+        ${blueGreen?.schemaDeployment?.migrationsPending ? `<p>Migrations pendentes na última evidência: ${OC.escapeHtml(blueGreen.schemaDeployment.migrationsPending.join(', ') || 'nenhuma')} · ${OC.escapeHtml(blueGreen.schemaDeployment.migrationOutcome || '')}</p>` : ''}
         ${OC.supervisorControlsHtml?.(envName, blueGreen, data.enabled === false || data.displayPhase === 'deploying') || ''}
         ${OC.deployNowPanelHtml(envName, data, cached)}
         <p class="deploy-drawer-message">${OC.escapeHtml(summary.message || (isFailed ? "Deploy falhou." : "Deploy em andamento."))}</p>

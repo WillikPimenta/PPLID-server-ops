@@ -32,13 +32,13 @@ def validate_intent(manager, value):
     config = manager.config
     if value.get('operatorCancelled'):
         raise ValueError('operator_cancelled')
-    if value.get('schemaVersion') != 1 or not value.get('overlap'):
+    if value.get('schemaVersion') != 1 or not (value.get('overlap') or value.get('mode') == 'sequential'):
         raise ValueError('legacy_transaction')
     if not value.get('id') or not value.get('toSha'):
         raise ValueError('invalid_journal')
-    if value.get('step') not in ('planned', 'quiescing', 'overlap-starting', 'overlap-transferring'):
+    if value.get('step') not in ('planned', 'quiescing', 'stopped', 'starting', 'resuming', 'overlap-starting', 'overlap-transferring'):
         raise ValueError('invalid_journal')
-    if value.get('phase') not in ('planned', 'quiescing', 'overlap-starting', 'overlap-transferring', 'draining', 'blocked'):
+    if value.get('phase') not in ('planned', 'quiescing', 'stopped', 'starting', 'resuming', 'overlap-starting', 'overlap-transferring', 'draining', 'blocked'):
         raise ValueError('invalid_journal')
     if value['step'] == 'overlap-transferring' and not (value.get('targetRecord') and value.get('targetInstanceId')):
         raise ValueError('invalid_journal')
@@ -96,7 +96,7 @@ def reconcile_once(manager, *, now=None):
         if value and value.get('phase') != 'complete':
             validate_intent(manager, value)
             background = read_json(directory / 'background.json')
-            if background.get('phase') == 'stopped':
+            if background.get('phase') == 'stopped' and value.get('step') not in ('stopped', 'starting'):
                 raise ValueError('supervisor_intentionally_stopped')
             if (previous.get('outcome') == 'needs_operator'
                     and previous.get('operatorBlockAtRevision') == revision):
@@ -124,7 +124,7 @@ def reconcile_once(manager, *, now=None):
                 current = {}
         except (OSError, ValueError):
             current = {}
-        starting = current.get('step') == 'overlap-starting'
+        starting = current.get('step') in ('starting', 'overlap-starting')
         startup_retry = starting and any(s in str(error) for s in (
             'schema preflight failed', 'supervisor exited', 'readiness timed out'))
         state['outcome'] = 'pending' if transient or startup_retry or storage_retry else 'needs_operator'

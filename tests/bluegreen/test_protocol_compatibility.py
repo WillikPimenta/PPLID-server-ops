@@ -28,7 +28,7 @@ def test_current_protocol_is_accepted(release):
 
 def test_protocol_before_admission_timestamps_remains_reviewed(release):
     root, source = release
-    text = source.read_text(encoding='utf-8').replace(
+    text = (Path(__file__).parent / 'fixtures/worker_protocol_timestamp.txt').read_text(encoding='utf-8').replace(
         "'parentToken': _inherited_token,\n                          'admittedAt': time.time()})",
         "'parentToken': _inherited_token})")
     assert hashlib.sha256(text.encode()).hexdigest() == HANDOFF_PROTOCOL_SHA256

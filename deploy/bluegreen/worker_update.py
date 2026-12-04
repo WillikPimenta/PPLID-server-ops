@@ -48,6 +48,8 @@ class WorkerUpdate:
         value['updatedAt'] = utc()
         value['lastError'] = None
         atomic_json(self.path, value)
+        from .progress import step
+        step(self.config, value.get('runId'), 'supervisor_update', 'success' if value.get('phase') == 'complete' else 'running', value.get('step'))
 
     def call(self, generation, service, method, *args, command_id=None, **kwargs):
         token = _generation.set(generation)
@@ -139,17 +141,21 @@ class WorkerUpdate:
             if not running:
                 raise RuntimeError('Resumed robot is not running; outcome requires diagnosis: ' + mode)
 
-    def rotate(self, sha, run_id='', *, once=False):
+    def rotate(self, sha, run_id='', *, once=False, drain_only=False, command_id=None, interrupt=False):
         if not self.background.exists():
             if self.path.exists() and read_json(self.path).get('phase') != 'complete':
                 raise RuntimeError('Background journal is missing during an unfinished update; preserve worker admission and inspect')
             return {'phase': 'not-configured'}  # Never introduce first-time jobs.
         record = read_json(self.background)
         value = read_json(self.path) if self.path.exists() else None
+        if value and value.get('phase') != 'complete' and command_id and value['id'] != command_id:
+            raise RuntimeError('Another worker command is unfinished')
+        if value and command_id and value.get('id') == command_id and value.get('drainSeconds', self.config.timeouts['commandSeconds']) != self.config.timeouts['commandSeconds']:
+            raise RuntimeError('Worker drain parameters changed for the same command')
         if value and value.get('phase') != 'complete':
             if value.get('schemaVersion') != 1 or value.get('toSha') != sha:
                 raise RuntimeError('Another worker update is unfinished; recover it before deploying another release')
-        elif record['sha'] == sha:
+        elif record['sha'] == sha and not drain_only:
             if record.get('phase') != 'stopped':
                 self.manager.workers_start(sha)  # Validate identity/admission/readiness.
             return summary(value) if value and value.get('toSha') == sha else {'phase': 'unchanged', 'toSha': sha}
@@ -160,14 +166,17 @@ class WorkerUpdate:
                 return {'phase': 'disabled', 'fromSha': record['sha'], 'toSha': sha}
             self.manager.contract(self.config.release(sha), sha)
             self.manager.resources()
-            value = {'schemaVersion': 1, 'id': uuid.uuid4().hex, 'phase': 'planned', 'step': 'planned',
+            value = {'schemaVersion': 1, 'id': command_id or uuid.uuid4().hex, 'phase': 'planned', 'step': 'planned',
                      'fromSha': record['sha'], 'toSha': sha, 'fromInstanceId': record['instanceId'],
                      'targetInstanceId': None, 'runId': run_id, 'robots': [], 'resumed': []}
-            if supports_overlap(record['release']) and supports_overlap(self.config.release(sha)):
-                record = {**record, 'journalPath': str(Path(record['stopFile']).parent / 'record.json')}
-                atomic_json(Path(record['journalPath']), record)
-                value['fromRecord'] = record
-                value['overlap'] = True
+            value['mode'] = 'sequential'
+            value['fromRecord'] = record
+            if command_id:
+                value['drainSeconds'] = self.config.timeouts['commandSeconds']
+            self.save(value)
+        if interrupt and not value.get('interruptAuthorizedAt'):
+            value['interruptAuthorizedAt'] = utc()
+            value['interruptAuthorizedBy'] = __import__('getpass').getuser()
             self.save(value)
         try:
             if value.get('operatorCancelled'):
@@ -188,9 +197,27 @@ class WorkerUpdate:
                     raise RuntimeError('No durable robot checkpoint exists; automatic resume refused')
                 if value.get('checkpointVerified') is not True:
                     self.verify_checkpoint(value, record)
-                self.manager.workers_stop()
+                if once:
+                    stopped = self.manager.workers_stop(wait=False)
+                    if stopped.get('phase') != 'stopped':
+                        self.save(value, 'quiescing')
+                        return summary(value)
+                else:
+                    try:
+                        self.manager.workers_stop()
+                    except RuntimeError:
+                        if not value.get('interruptAuthorizedAt'):
+                            raise
+                        from .worker_interrupt import interrupt_generation
+                        interrupt_generation(self.manager, value)
+                        self.manager.workers_stop()
+                if value.get('interruptAuthorizedAt'):
+                    from .worker_interrupt import reconcile_interrupted
+                    reconcile_interrupted(self.manager, value)
                 self.save(value, 'stopped')
                 step = 'stopped'
+            if drain_only:
+                return summary(value)
             if step in ('stopped', 'starting'):
                 # Persist before launch. workers_start reconciles a lost PID
                 # write and reuses a matching live generation without re-launch.
@@ -247,6 +274,8 @@ class WorkerUpdate:
             value['lastError'] = str(error)
             value['updatedAt'] = utc()
             atomic_json(self.path, value)
+            from .progress import step as record_step
+            record_step(self.config, value.get('runId'), 'supervisor_update', 'error', value['lastError'])
             raise RuntimeError('Portal remains available; background update blocked: ' + str(error)) from error
 
     def advance_once(self, sha, run_id=''):

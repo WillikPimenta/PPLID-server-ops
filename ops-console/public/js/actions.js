@@ -4,6 +4,7 @@
   const OC = window.OpsConsole;
 
   const inFlightActions = new Set();
+  const orphanIds = new Map();
   const actionTimeouts = { rollback: 315000, redeploy: 240000, 'clear-block': 240000,
     cancel: 135000, restart: 90000, disable: 150000, enable: 330000, promote: 240000 };
   OC.postAction = async function postAction(url, body = {}, options = {}) {
@@ -119,12 +120,20 @@
       ${[['start', 'Ligar supervisor'], ['restart', 'Reiniciar supervisor'], ['cancel-all', 'Cancelar todos os trabalhos']].map(([op, label]) =>
         `<button type="button" class="btn ${op === 'cancel-all' ? 'btn-danger' : 'btn-secondary'} btn-sm" data-supervisor-operation="${op}" ${disabled ? 'disabled' : ''}>${label}</button>`).join('')}
       <p class="drawer-hint">Somente workers de ${OC.escapeHtml(env)}. Sem build ou troca do portal. Cancelar fecha a admissão e pode deixar gravações parciais.</p>
-      ${last ? `<p class="drawer-hint" role="status">Última solicitação neste navegador: ${OC.escapeHtml(OC.supervisorResultText(last))}</p>` : ''}</div>`;
+      <label>Versão instalada: <input data-supervisor-sha placeholder="SHA da release" maxlength="40" ${disabled ? 'disabled' : ''}></label>
+      <label><input type="checkbox" data-supervisor-interrupt ${disabled ? 'disabled' : ''}> Autorizar interrupção após 600 s de drenagem</label>
+      <button type="button" class="btn btn-secondary btn-sm" data-supervisor-operation="update" ${disabled ? 'disabled' : ''}>Atualizar supervisor</button>
+      ${last ? `<p class="drawer-hint" role="status">Última solicitação neste navegador: ${OC.escapeHtml(OC.supervisorResultText(last))}</p>` : ''}
+      <details data-orphan-section><summary>Registros de execução órfãos</summary>
+      <button type="button" class="btn btn-secondary btn-sm" data-orphan-refresh ${disabled ? 'disabled' : ''}>Consultar registros</button>
+      <div data-orphan-list role="status">Consulta sob demanda. Nenhum registro foi alterado.</div></details></div>`;
   };
-  OC.runSupervisorAction = async function (env, operation) {
-    const key = env + ':' + operation;
+  OC.runSupervisorAction = async function (env, operation, parameters = {}) {
+    if (operation === 'update' && !/^[0-9a-f]{7,40}$/.test(parameters.sha || '')) throw new Error('Informe o SHA de uma release já instalada.');
+    const key = env + ':' + operation + (operation === 'update' ? ':' + parameters.sha : '');
     const message = operation === 'cancel-all'
       ? `Cancelar a fila BI e os robôs de ${env}? Novas admissões serão fechadas e o supervisor ficará em drenagem. Execuções interrompidas podem ter gravações parciais. Casos sem prova serão informados como bloqueados.`
+      : operation === 'update' ? `Atualizar somente o supervisor de ${env} para ${parameters.sha}, sem trocar o portal? ${parameters.interruptAfterTimeout ? 'Você autoriza interromper trabalhos remanescentes após 600 s; eles podem ter gravações parciais.' : 'Aguardar drenagem cooperativa; trabalhos não serão encerrados à força.'}`
       : operation === 'restart' ? `Reiniciar somente o supervisor de ${env}, na mesma versão, após drenar os trabalhos? Sem deploy do portal.`
       : `Ligar somente o supervisor de ${env}, na versão registrada? Sem deploy do portal.`;
     if (!OC.confirmAction(message)) return null;
@@ -136,7 +145,7 @@
       supervisorIds.set(key, id);
       try { window.sessionStorage.setItem(storageKey, id); } catch { /* storage unavailable */ }
     }
-    let result = await OC.postAction(`/api/v1/actions/supervisor/${env}`, {operation, commandId: id, confirmed: true});
+    let result = await OC.postAction(`/api/v1/actions/supervisor/${env}`, {...parameters, operation, commandId: id, confirmed: true});
     const deadline = Date.now() + 180000;
     while (!['complete', 'partial', 'blocked'].includes(result.phase) && Date.now() < deadline) {
       if (result.ok === false) throw new Error(result.error || 'Acao nao aceita.');
@@ -144,7 +153,7 @@
       result = await OC.fetchJson(`/api/v1/supervisor/${env}?commandId=${id}`);
     }
     const terminal = ['complete', 'partial', 'blocked'].includes(result.phase);
-    if (terminal) {
+    if (terminal && !(operation === 'update' && result.phase === 'blocked')) {
       supervisorIds.delete(key);
       try { window.sessionStorage.removeItem(storageKey); } catch { /* storage unavailable */ }
     }
@@ -156,11 +165,51 @@
     return result;
   };
   OC.bindSupervisorControls = function (root, env) {
+    root.querySelectorAll('[data-orphan-refresh]').forEach(btn => {
+      if (btn.dataset.orphanBound) return;
+      btn.dataset.orphanBound = '1';
+      btn.addEventListener('click', () => OC.withActionButton(btn, () => OC.loadOrphanRecords(btn.closest('[data-orphan-section]'), env)));
+    });
     root.querySelectorAll('[data-supervisor-operation]').forEach(btn => {
       if (btn.dataset.supervisorBound) return;
       btn.dataset.supervisorBound = '1';
       btn.addEventListener('click', () => OC.withActionButton(btn,
-        () => OC.runSupervisorAction(env, btn.getAttribute('data-supervisor-operation'))));
+        () => OC.runSupervisorAction(env, btn.getAttribute('data-supervisor-operation'), {
+          sha: root.querySelector('[data-supervisor-sha]')?.value.trim(),
+          interruptAfterTimeout: root.querySelector('[data-supervisor-interrupt]')?.checked === true,
+          drainTimeout: 600})));
+    });
+  };
+
+  OC.loadOrphanRecords = async function (section, env) {
+    const host = section.querySelector('[data-orphan-list]');
+    const payload = await OC.fetchJson(`/api/v1/supervisor/${env}/orphan-records`, {timeoutMs: 35000});
+    const esc = OC.escapeHtml;
+    const labels = {active: 'Executor ativo', suspect: 'Registro suspeito', confirmed: 'Órfão confirmado'};
+    host.innerHTML = (payload.records || []).map((row, i) => `<article>
+      <p>${esc(row.environment)} · ${esc(row.lane || 'não identificada')} · ${esc(row.kind)} · ${esc(labels[row.classification] || 'Registro suspeito')}</p>
+      <p>Geração ${esc(row.generation)} · PID ${esc(row.pid || 'indisponível')} · início ${esc(row.created ? new Date(row.created * 1000).toLocaleString('pt-BR') : 'indisponível')}</p>
+      <p>${esc((row.evidence || []).join('; '))}</p>
+      ${row.classification === 'confirmed' ? `<button type="button" class="btn btn-danger btn-sm" data-orphan-index="${i}">Cancelar registro órfão</button>` : ''}
+      </article>`).join('') || '<p>Nenhum registro encontrado.</p>';
+    host.innerHTML += (payload.archived || []).map(row => `<p>Lane ${esc(row.lane || 'não identificada')}: registro arquivado em ${esc(row.at)}. ${esc(({observed: 'Retomada observada no PostgreSQL', not_observed: 'Retomada ainda não observada', no_pending: 'Sem jobs pendentes para demonstrar retomada', unavailable: 'Consulta de retomada indisponível'})[row.resumption?.state] || 'Retomada ainda não comprovada')}.</p>`).join('');
+    host.querySelectorAll('[data-orphan-index]').forEach(btn => {
+      btn.addEventListener('click', () => OC.withActionButton(btn, async () => {
+        const row = payload.records[Number(btn.dataset.orphanIndex)];
+        if (!OC.confirmAction(`Arquivar este registro de ${env} e liberar seu bloqueio para que a fila possa retomar jobs pendentes? Isso não cancela o job de negócio, não encerra processos e não reinicia serviços.`)) return;
+        const storageKey = `pplid-orphan:${env}:${row.recordId}:${row.fingerprint}`;
+        let id = orphanIds.get(storageKey);
+        try { id = id || window.sessionStorage.getItem(storageKey); } catch { /* private mode */ }
+        if (!id) id = Array.from(window.crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+        orphanIds.set(storageKey, id);
+        try { window.sessionStorage.setItem(storageKey, id); } catch { /* retain in memory */ }
+        const result = await OC.postAction(`/api/v1/actions/supervisor/${env}/orphan-records/archive`,
+          {commandId: id, recordId: row.recordId, fingerprint: row.fingerprint}, {timeoutMs: 35000});
+        if (!result.ok) throw new Error(result.error);
+        const archived = ['archived', 'already_archived'].includes(result.result);
+        OC.showToast(archived ? 'Registro arquivado. Retomada ainda não comprovada; consulte a fila BI.' : 'Registro preservado: ' + (result.evidence || []).join('; '), archived ? 'success' : 'warn');
+        await OC.loadOrphanRecords(section, env);
+      }));
     });
   };
 

@@ -17,6 +17,7 @@ import uuid
 _thread_lock = threading.RLock()
 _startup_ready = threading.Event()
 _inherited_token = None
+_cycle_local = threading.local()
 
 
 def ready():
@@ -425,7 +426,19 @@ def cycle(kind, *, unique=False):
                 return
             time.sleep(.1)
     with lease:
-        yield True
+        previous = getattr(_cycle_local, 'lease', None)
+        _cycle_local.lease = lease
+        try:
+            yield True
+        finally:
+            _cycle_local.lease = previous
+
+
+def execution_evidence(**values):
+    """Persist business attempt correlation inside the admitted execution."""
+    lease = getattr(_cycle_local, 'lease', None)
+    if lease is not None:
+        lease.evidence(execution=values)
 
 
 def popen(*args, _factory=None, _kind='subprocess', _unique=False, **kwargs):

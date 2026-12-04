@@ -49,6 +49,7 @@ def bluegreen_status(config: dict[str, Any], env_name: str) -> dict[str, Any] | 
         for filename, field, allowed in (
             ("background.json", "background", ("sha", "instanceId", "phase", "startedAt", "stoppedAt")),
             ("worker-update.json", "workerUpdate", ("phase", "step", "fromSha", "toSha", "lastError", "updatedAt")),
+            ("schema-deploy.json", "schemaDeployment", ("id", "phase", "sha", "createdAt", "lastError", "updatedAt")),
         ):
             journal = path.parent / filename
             if journal.exists():
@@ -57,6 +58,17 @@ def bluegreen_status(config: dict[str, Any], env_name: str) -> dict[str, Any] | 
                     result[field] = {key: value.get(key) for key in allowed}
                 except (OSError, ValueError, TypeError, AttributeError):
                     result[field] = {"phase": "unavailable"}
+        schema = result.get('schemaDeployment')
+        if schema and isinstance(schema.get('id'), str) and re.fullmatch('[0-9a-f]{32}', schema['id']):
+            runtime = path.parent / 'migration-operations' / schema['id']
+            try:
+                process = json.loads((runtime / 'process.json').read_text(encoding='utf-8-sig'))
+                schema.update(processPhase=process.get('phase'), deadlineAt=process.get('deadlineAt'))
+                receipt = json.loads((runtime / 'migration.json').read_text(encoding='utf-8-sig'))
+                schema['migrationsPending'] = [item['name'] for item in receipt.get('remaining', [])]
+                schema['migrationOutcome'] = receipt.get('phase')
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                pass
         if env_name in ('DEV', 'HOM'):
             # Inspection is strictly read-only and uses the same public allowlist as CLI.
             ops_root = Path(__file__).resolve().parents[1]
@@ -2256,7 +2268,7 @@ def load_deploy_progress(
     return payload
 
 
-RUN_LOG_NAMES = ("pipeline.log", "build.log", "validate.log", "promote.log", "rollback.log",
+RUN_LOG_NAMES = ("pipeline.log", "build.log", "validate.log", "promote.log", "rollback.log", "migrations.log",
                  "bluegreen-prepare.log", "bluegreen.log")
 
 STEP_LABELS = {
