@@ -1,5 +1,7 @@
 # Troca de supervisor: diagnóstico, implantação e recuperação
 
+> Histórico da implementação anterior com sobreposição. O fluxo atual de novas atualizações é sequencial e aplica migrations automaticamente com manutenção. Para operação e recuperação atuais, consultar [AUTOMATIC_DEPLOY.md](AUTOMATIC_DEPLOY.md). A compatibilidade com diários antigos descrita abaixo continua preservada.
+
 ## Escopo e causa raiz
 
 Investigação feita por código e reprodução local. Não foi consultado o MAIN;
