@@ -15,7 +15,7 @@ from .build_process import run_build
 from .store import atomic_json, environment_lock, utc, read_json
 
 
-def pipeline(config, manager, sha, run_id, *, build_only=False):
+def _pipeline(config, manager, sha, run_id, *, build_only=False):
     """Keep ONE Python-owned named mutex over build, validation and promotion."""
     if not sha:
         raise ValueError("A target SHA is required")
@@ -106,40 +106,84 @@ def pipeline(config, manager, sha, run_id, *, build_only=False):
     except Exception as failure:
         error = str(failure)
         raise
+
+
+def pipeline(config, manager, sha, run_id, *, build_only=False):
+    """Finalize every attempt, including artifact reuse and preflight failures."""
+    started, started_at = time.monotonic(), utc()
+    run_id = run_id or 'bg-' + __import__('uuid').uuid4().hex
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', run_id):
+        raise ValueError('Invalid run ID')
+    log_directory = config.root / 'logs/runs' / run_id
+    log_directory.mkdir(parents=True, exist_ok=True)
+    failure = None
+    from_sha = None
+    try:
+        from .processes import identity
+        attempt_path = config.root / 'deploy-state.json'
+        attempt = read_json(attempt_path) if attempt_path.exists() else {}
+        attempt.update(status='building' if build_only else 'promoting', attemptRunning=True, executor=identity(os.getpid()),
+                       runId=run_id, targetSha=sha, startedAt=started_at)
+        atomic_json(attempt_path, attempt)
+        source = manager.read(missing=True) if build_only else manager.read()
+        if source.get('active'):
+            slot = source['slots'][source['active']]
+            from_sha = slot.get('sha') or slot.get('shaFull')
+        return _pipeline(config, manager, sha, run_id, build_only=build_only)
+    except BaseException as error:
+        failure = error
+        raise
     finally:
         finished = utc()
-        summary = {"environment": config.environment, "runId": run_id,
-                   "fromSha": state["slots"][state["active"]]["sha"] if state.get('active') else None,
-                   "toSha": sha, "result": "failed" if error else "success", "startedAt": started_at,
-                   "finishedAt": finished, "durationSec": round(time.monotonic() - started, 3),
-                   "lastError": error, "trigger": "blue-green-build" if build_only else "blue-green"}
-        atomic_json(log.parent / "run-summary.json", summary)
-        path = config.root / "deploy-state.json"
+        message = str(failure) if failure else None
+        result = 'timeout' if isinstance(failure, (TimeoutError, subprocess.TimeoutExpired)) else 'cancelled' if isinstance(failure, KeyboardInterrupt) else 'failed' if failure else 'success'
+        atomic_json(log_directory / 'run-summary.json', {
+            'environment': config.environment, 'runId': run_id, 'toSha': sha, 'fromSha': from_sha,
+            'result': result, 'startedAt': started_at, 'finishedAt': finished,
+            'durationSec': round(time.monotonic() - started, 3), 'lastError': message,
+            'trigger': 'blue-green-build' if build_only else 'blue-green'})
+        path = config.root / 'deploy-state.json'
         legacy = read_json(path) if path.exists() else {}
-        legacy.update(status="failed" if error else "idle", targetSha=sha, runId=run_id,
-                      lastError=error, finishedAt=finished)
+        legacy.update(status='failed' if failure else 'idle', targetSha=sha, runId=run_id,
+                      lastError=message, finishedAt=finished, attemptResult=result, attemptRunning=False)
         atomic_json(path, legacy)
-        steps_path = log.parent / "steps.json"
-        if steps_path.exists() and not error and not build_only:
-            steps = json.loads(steps_path.read_text(encoding="utf-8-sig"))
+        steps_path = log_directory / 'steps.json'
+        if steps_path.exists():
+            steps = json.loads(steps_path.read_text(encoding='utf-8-sig'))
             for step in steps:
-                if step.get("status") in ("pending", "running"):
-                    step.update(status="success", finishedAt=finished)
+                if step.get('status') == 'running':
+                    step.update(status='error' if failure else 'success', finishedAt=finished)
+                elif not build_only and step.get('status') == 'pending':
+                    step.update(status='skipped', finishedAt=finished)
             atomic_json(steps_path, steps)
 
 
 def main():
     parser = argparse.ArgumentParser(description="Opt-in blue-green operations; never installs services")
-    parser.add_argument("action", choices=("build", "prepare", "activate", "pipeline", "promote", "rollback", "recover", "status", "cancel", "shutdown", "workers-start", "workers-stop"))
+    parser.add_argument("action", choices=("build", "prepare", "activate", "pipeline", "promote", "rollback", "recover", "status", "cancel", "shutdown", "workers-start", "workers-stop", "workers-update", "workers-reconcile", "supervisor-action"))
     parser.add_argument("--machine-config", type=Path, default=os.environ.get("OPS_MACHINE_CONFIG"))
     parser.add_argument("--environment", choices=("MAIN", "DEV", "HOM"), required=True)
     parser.add_argument("--sha", default="")
     parser.add_argument("--run-id", default="")
+    parser.add_argument('--operation', choices=('start', 'restart', 'cancel-all'))
+    parser.add_argument('--command-id', default='')
+    parser.add_argument('--expected-instance', default='')
+    parser.add_argument('--requested-at', default='')
+    parser.add_argument('--drain-timeout', type=int)
+    parser.add_argument('--interrupt-after-timeout', action='store_true')
     args = parser.parse_args()
     try:
+        if args.action == 'workers-reconcile' and args.environment not in ('DEV', 'HOM'):
+            raise ValueError('Worker reconciliation is restricted to DEV/HOM')
         if not args.machine_config:
             raise ValueError("Pass an explicit --machine-config (or OPS_MACHINE_CONFIG)")
         config = Config.load(Path(args.machine_config), args.environment)
+        config.interrupt_after_timeout = args.interrupt_after_timeout
+        if args.drain_timeout is not None:
+            if not 1 <= args.drain_timeout <= 3600:
+                raise ValueError('Drain timeout must be between 1 and 3600 seconds')
+            if args.action in ('pipeline', 'promote', 'workers-update'):
+                config.timeouts['commandSeconds'] = args.drain_timeout
         if args.run_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", args.run_id):
             raise ValueError("Invalid run ID")
         manager = Manager(config)
@@ -150,6 +194,9 @@ def main():
             if update_path.exists():
                 result['workerUpdate'] = summary(read_json(update_path))
             result['databaseConnectionBudget'] = config.connection_budget
+            if args.environment in ('DEV', 'HOM'):
+                from .worker_diagnostics import public_snapshot
+                result['workerDrain'] = public_snapshot(config.directory)
         elif args.action == "cancel":
             # Cooperative request intentionally does not acquire the mutex
             # currently held by the deploy. Never taskkill a process tree.
@@ -175,6 +222,35 @@ def main():
                     result = manager.workers_start(args.sha)
                 elif args.action == "workers-stop":
                     result = manager.workers_stop()
+                elif args.action == 'workers-update':
+                    from .worker_update import WorkerUpdate
+                    if not re.fullmatch('[0-9a-f]{32}', args.command_id):
+                        raise ValueError('Explicit command ID and bounded drain timeout required')
+                    if args.expected_instance:
+                        current = read_json(config.directory / 'background.json')
+                        transaction = config.directory / 'worker-update.json'
+                        saved = read_json(transaction) if transaction.exists() else {}
+                        resumed = (saved.get('id') == args.command_id and saved.get('fromInstanceId') == args.expected_instance
+                                   and current.get('instanceId') in (saved.get('fromInstanceId'), saved.get('targetInstanceId')))
+                        if current.get('instanceId') != args.expected_instance and not resumed:
+                            raise RuntimeError('Supervisor generation changed since the operation was requested')
+                    manager.contract(config.release(args.sha), args.sha)
+                    from .schema_deploy import SchemaDeploy
+                    schema_plan, _ = SchemaDeploy(manager).discover(args.sha, args.command_id + '-preflight')
+                    if schema_plan['migrations']:
+                        raise RuntimeError('Supervisor-only update requires current schema; use the normal pipeline for automatic migrations')
+                    result = WorkerUpdate(manager).rotate(args.sha, args.run_id,
+                        command_id=args.command_id, interrupt=args.interrupt_after_timeout)
+                elif args.action == 'workers-reconcile':
+                    from .worker_recovery import reconcile_once
+                    result = reconcile_once(manager)
+                elif args.action == 'supervisor-action':
+                    from .supervisor_actions import advance, queue_adapter, native_adapter
+                    result = advance(manager, args.operation, args.command_id,
+                                     expected_instance=args.expected_instance or None,
+                                     queue_cancel=queue_adapter(config),
+                                     native_cancel=native_adapter(config) if args.operation == 'cancel-all' else None,
+                                     requested_at=args.requested_at or None)
                 else:
                     result = manager.recover()
         print(json.dumps({"ok": True, "state": result}, ensure_ascii=False))

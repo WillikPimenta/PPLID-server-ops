@@ -30,6 +30,7 @@ class Config:
         self.base = base.resolve()
         self.environment = environment
         self.env = root[environment]
+        self.environments = root
         if self.env.get("enabled", True) is not True:
             raise ValueError("Environment disabled")
         if strategy(root, environment) != "blueGreen":

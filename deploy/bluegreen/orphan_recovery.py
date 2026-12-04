@@ -1,4 +1,4 @@
-"""Recover admission records only when a reboot proves old processes are gone.
+"""Recover admission records from reboot or complete descendant accounting.
 
 Legacy worker Job Objects are unnamed. Once their owner dies, a dead launcher
 PID does not prove that its descendants exited. Same-boot crashes deliberately
@@ -11,6 +11,91 @@ from pathlib import Path
 import psutil
 
 from .store import atomic_json, read_json, utc
+
+
+def recover_same_boot(record, control):
+    """Held Job Object accounting or its receipt covers the whole launch tree.
+
+    An absent launcher or stale heartbeat alone never authorizes cleanup.
+    Legacy unnamed supervisor trees retain their evidence for inspection.
+    """
+    from .worker_protocol import _named_job_active
+    instance = record['instanceId']
+    name = 'Local\\PPLID-supervisor-' + instance
+    if not record.get('accountingReady') or record.get('jobName') != name:
+        raise RuntimeError('Same-boot descendant accounting unavailable; records preserved')
+    identities = [record.get('process')]
+    with control.lock():
+        state = control.read()
+        if instance not in [state['instanceId'], state.get('pendingInstance'), *state.get('drainingInstances', [])]:
+            raise RuntimeError('Worker generation changed; records preserved')
+        units = {}
+        if state['instanceId'] == instance:
+            identities.append(state.get('owner'))
+        for path in control.units.glob('*.json'):
+            unit = read_json(path)
+            if unit.get('instanceId') != instance:
+                continue
+            if path.stem != unit.get('token'):
+                raise RuntimeError('Malformed worker lease; records preserved')
+            if unit.get('group') != instance and unit.get('owner') != state.get('owner'):
+                # Web slots may launch work outside the supervisor's Job Object.
+                # Their dead launchers do not establish descendant completion.
+                external_name = unit.get('jobName')
+                if (not unit.get('accountingReady') or
+                        external_name != 'Local\\PPLID-worker-' + unit['token'] or
+                        _named_job_active(external_name) != 0):
+                    raise RuntimeError('External worker descendants unproven; records preserved')
+            units[path.name] = unit
+            identities.extend(unit.get(key) for key in ('owner', 'child', 'claimed'))
+        for identity in identities:
+            if identity is None:
+                continue
+            if type(identity.get('pid')) is not int or not isinstance(identity.get('created'), (int, float)):
+                raise RuntimeError('Incomplete process identity; records preserved')
+            try:
+                if psutil.Process(identity['pid']).create_time() == identity['created']:
+                    raise RuntimeError('Recorded worker process still exists; records preserved')
+            except psutil.NoSuchProcess:
+                pass
+        active = _named_job_active(name)
+        if active is None:
+            receipt_path = Path(record.get('accountingFile', ''))
+            if not receipt_path.is_file():
+                raise RuntimeError('Descendant accounting unavailable; records preserved')
+            receipt = read_json(receipt_path)
+            root = record.get('process') or {}
+            if (receipt.get('complete') is not True or receipt.get('jobName') != name or
+                    receipt.get('root') != {key: root.get(key) for key in ('pid', 'created')}):
+                raise RuntimeError('Descendant accounting identity mismatch; records preserved')
+        elif active:
+            raise RuntimeError('Worker descendants still exist; records preserved')
+        evidence_path = control.root / 'recovery' / (instance + '-same-boot.json')
+        if evidence_path.exists():
+            evidence = read_json(evidence_path)
+            if (evidence['background'] != record or
+                    any(evidence['units'].get(key) != unit for key, unit in units.items())):
+                raise RuntimeError('Recovery evidence changed; records preserved')
+        else:
+            atomic_json(evidence_path, {'reason': 'verified-supervisor-job-empty', 'at': utc(),
+                                      'bootTime': psutil.boot_time(), 'background': record,
+                                      'admission': state, 'units': units})
+        if state['instanceId'] == instance:
+            state['phase'] = 'quiescing'
+        if state.get('pendingInstance') == instance:
+            state.pop('pendingInstance')
+            state.setdefault('drainingInstances', []).append(instance)
+        atomic_json(control.state, state)
+        for name in units:
+            (control.units / name).unlink()
+        if state['instanceId'] == instance:
+            state['phase'] = 'stopped'
+        atomic_json(control.state, state)
+        receipt = {'drained': True, 'sha': record['sha'], 'instanceId': instance,
+                   'recovered': True, 'reason': 'verified-supervisor-job-empty', 'at': utc(),
+                   'recoveryEvidence': str(evidence_path)}
+        atomic_json(Path(record['stoppedFile']), receipt)
+    return {**record, 'phase': 'stopped', 'stoppedAt': receipt['at'], 'recoveryEvidence': str(evidence_path)}
 
 
 def _older_than_boot(identity, boot):

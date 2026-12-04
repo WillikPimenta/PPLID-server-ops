@@ -31,11 +31,15 @@ def main():
     # intentional: web slots always use PPLID_WEB_ONLY=1 instead.
     sys.argv = ["waitress-pplid-background-supervisor"]
     from deploy_lock import background_lock
-    with background_lock(spec["environment"]):
+    with background_lock(spec["environment"] + '-' + spec['instanceId']):
         from app.core import worker_drain as drain
         import psutil
         control = drain.Controller(spec["workerControlDir"], spec['instanceId'])
-        control.open(spec["instanceId"])
+        staged_startup = hasattr(drain, 'ready')
+        if staged_startup:
+            os.environ['PPLID_WORKER_STARTING'] = '1'
+        else:
+            control.open(spec['instanceId'])
         startup_error = None
         bridge = None
         try:
@@ -56,12 +60,18 @@ def main():
             from django.db import close_old_connections
             from supervisor_control import start_executor_control
             bridge = start_executor_control(spec['supervisorControlFile'], spec['environment'],
-                                            spec['instanceId'], control.requested)
+                                            spec['instanceId'], lambda: os.environ.get('PPLID_WORKER_STARTING') == '1' or control.requested())
+            if staged_startup:
+                control.open(spec["instanceId"])
             write_json(Path(spec["readyFile"]), {"ready": True, "sha": spec["sha"],
                        "instanceId": spec["instanceId"], "pid": os.getpid()})
+            if staged_startup:
+                os.environ.pop('PPLID_WORKER_STARTING', None)
+                drain.ready()
             while not Path(spec["stopFile"]).exists() and not control.requested():
                 try:
-                    with drain.cycle('event-scheduler') as admitted:
+                    cycle_options = {'unique': True} if staged_startup else {}
+                    with drain.cycle('event-scheduler', **cycle_options) as admitted:
                         if not admitted:
                             break
                         close_old_connections()
@@ -75,16 +85,30 @@ def main():
             startup_error = type(error).__name__
             logging.exception('Background supervisor failed; closing admission and draining')
         finally:
+            # Wake startup threads on failure only after closing admission.
             control.request(spec["instanceId"])
+            if staged_startup:
+                os.environ.pop('PPLID_WORKER_STARTING', None)
+                drain.ready()
         # All scheduler loops stop admitting cycles. Existing units and their
         # process leases stay alive until work and cleanup finish naturally.
         while True:
             try:
+                if staged_startup and control.read().get('pendingInstance') != spec['instanceId']:
+                    control.recover_finished(spec['instanceId'])
                 status = control.status()
+                status['units'] = [u for u in status['units'] if u.get('instanceId', spec['instanceId']) == spec['instanceId']]
                 children = psutil.Process().children(recursive=True)
+                child_identities = []
+                for child in children:
+                    try:
+                        child_identities.append({'pid': child.pid, 'created': child.create_time()})
+                    except psutil.NoSuchProcess:
+                        continue
                 write_json(Path(spec["drainStatusFile"]), {
                     'phase': 'draining', 'instanceId': spec['instanceId'],
                     'units': status['units'], 'remainingChildPids': [p.pid for p in children],
+                    'remainingChildren': child_identities, 'sampledAt': time.time(),
                     'startupError': startup_error})
                 if not status['units'] and not children:
                     update_file = Path(spec['workerControlDir']).parent / 'worker-update.json'

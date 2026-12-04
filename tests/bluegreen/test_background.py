@@ -139,8 +139,9 @@ def test_background_stale_readiness_and_unconfirmed_exit_are_refused(laboratory,
         processes.stop(record['process'], None, .05, force=True)
         with pytest.raises(RuntimeError, match='unconfirmed'):
             manager.workers_start(sha)
-        with pytest.raises(RuntimeError, match='Same-boot'):
-            manager.workers_stop()
+        stopped = manager.workers_stop()
+        assert stopped['phase'] == 'stopped'
+        assert read_json(Path(stopped['stoppedFile']))['reason'] == 'verified-supervisor-job-empty'
     finally:
         processes.stop(record['process'], Path(record['stopFile']), 3, force=True)
 

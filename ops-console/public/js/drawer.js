@@ -148,6 +148,7 @@ OC.renderDrawerContent = function renderDrawerContent(row) {
         <dt>DB (runtime)</dt><dd>${OC.plain(runtime.database, "—")}</dd>
       </dl>
       ${OC.servicesHtml(data.services)}
+      ${OC.supervisorControlsHtml?.(row.environment, data.blueGreen, !envEnabled || busy) || ''}
       <p class="drawer-hint">Rollback reverte código; migrações de schema podem exigir ação manual.</p>
       <div class="drawer-actions">
         ${data.githubCommitUrl ? `<a class="btn btn-secondary btn-sm" href="${data.githubCommitUrl}" target="_blank" rel="noopener">GitHub</a>` : ""}
@@ -241,6 +242,7 @@ OC.renderDrawerContent = function renderDrawerContent(row) {
       }));
     });
   });
+  OC.bindSupervisorControls?.(body, row.environment);
 
   if (OC.drawerActiveTab === "logs") {
     OC.loadDrawerLogs(row.environment, row.sha, row.runId);

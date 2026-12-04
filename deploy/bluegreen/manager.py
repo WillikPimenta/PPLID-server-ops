@@ -9,7 +9,6 @@ import re
 import secrets
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 import time
 import uuid
 
@@ -368,17 +367,34 @@ class Manager:
 
     def promote(self, sha, run_id=""):
         state = self.read()
+        from .schema_deploy import SchemaDeploy
+        schema = SchemaDeploy(self)
+        if schema.path.exists():
+            previous = read_json(schema.path)
+            if previous.get('phase') != 'complete':
+                if previous['sha'] != sha:
+                    raise RuntimeError('Recover schema deployment before selecting another release')
+                return schema.resume(state, previous)
         if state["phase"] not in ("idle", "failed") or state.get("intent") or not state.get("active"):
             raise RuntimeError("Recover or complete initial activation before promoting")
         # Refuse before inspecting/mutating slots or beginning worker recovery.
         self.resources()
+        self.contract(self.config.release(sha), sha)
+        plan, runtime = schema.discover(sha, run_id or 'promote-' + sha)
+        if plan['migrations']:
+            return schema.execute(state, sha, run_id, plan, runtime)
         active_slot = state['slots'][state['active']]
         if active_slot['sha'] == sha:
             self.healthy(active_slot, public=True)
             return self.update_workers(state, sha, run_id)
         update_path = self.config.directory / 'worker-update.json'
         if update_path.exists() and read_json(update_path).get('phase') != 'complete':
-            raise RuntimeError('An unfinished worker update must be recovered before another web promotion')
+            pending = read_json(update_path)
+            if pending.get('toSha') != sha or pending.get('mode') != 'sequential':
+                raise RuntimeError('An unfinished worker update must be recovered before another web promotion')
+        from .worker_update import WorkerUpdate
+        WorkerUpdate(self).rotate(sha, run_id, drain_only=True,
+                                  interrupt=getattr(self.config, 'interrupt_after_timeout', False))
         old = state["active"]
         self.healthy(state["slots"][old], public=True)
         target = "B" if old == "A" else "A"
@@ -392,7 +408,6 @@ class Manager:
         self.save(state, "preparing")
         try:
             self.cancelled()
-            self.apply_reviewed_migrations(state, sha)
             self.cancelled()
             slot = self.start_slot(state, target, sha)
             self.reload(state, old)  # Adds the candidate's internal frontend only.
@@ -418,47 +433,12 @@ class Manager:
         # traffic back here could leave new jobs paired with an old generation.
         return self.update_workers(state, sha, run_id)
 
-    def apply_reviewed_migrations(self, state, sha):
-        if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
-            return
-        approval_path = self.config.directory / "reviewed-migrations" / f"{sha}.json"
-        if not approval_path.is_file():
-            return
-        active = state["slots"][state["active"]]
-        release = self.config.release(sha)
-        full_sha = self.contract(release, sha)
-        background = read_json(self.config.directory / "background.json")
-        background_release = self.config.release(background["sha"])
-        if (background["environment"] != self.config.environment
-                or Path(background["release"]) != background_release):
-            raise RuntimeError("Invalid background release for migration compatibility review")
-        approval = read_json(approval_path)
-        if (approval["targetSha"] != full_sha or approval["activeSha"] != active["shaFull"]
-                or approval["backgroundSha"] != read_json(background_release / "meta.json")["shaFull"]):
-            raise RuntimeError("Reviewed migrations do not match the target, active and background releases")
-
-        log = self.config.root / "logs" / "runs" / state["runId"] / "migrations.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        backend = release / "backend"
-        python = backend / ".venv/Scripts/python.exe"
-        with TemporaryDirectory(dir=self.config.directory) as runtime, log.open("ab") as output:
-            plan = Path(runtime) / "review.json"
-            atomic_json(plan, {"migrations": approval["migrations"]})
-            completed = subprocess.run(
-                [str(python), str(Path(__file__).with_name("reviewed_migrations.py")),
-                 str(backend), str(plan), self.config.environment],
-                cwd=backend, stdout=output, stderr=subprocess.STDOUT,
-                timeout=self.config.timeouts["commandSeconds"],
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-            )
-        if completed.returncode:
-            raise RuntimeError(f"Reviewed migrations failed; inspect {log}")
-
     def update_workers(self, state, sha, run_id=''):
         from .worker_update import WorkerUpdate, summary
         updater = WorkerUpdate(self)
         try:
-            state['workerUpdate'] = updater.rotate(sha, run_id)
+            state['workerUpdate'] = updater.rotate(sha, run_id,
+                interrupt=getattr(self.config, 'interrupt_after_timeout', False))
             state.pop('backgroundUpdateError', None)
         except Exception as error:
             state['backgroundUpdateError'] = str(error)
@@ -544,6 +524,19 @@ class Manager:
 
     def recover(self):
         state = self.read()
+        from .schema_deploy import SchemaDeploy
+        schema = SchemaDeploy(self)
+        if schema.path.exists():
+            transaction = read_json(schema.path)
+            if transaction.get('phase') != 'complete':
+                return schema.resume(state, transaction)
+        update_path = self.config.directory / 'worker-update.json'
+        if update_path.exists() and state.get('phase') in ('idle', 'failed') and not state.get('intent'):
+            update = read_json(update_path)
+            active = state.get('slots', {}).get(state.get('active'), {})
+            if (update.get('mode') == 'sequential' and update.get('phase') != 'complete'
+                    and active.get('sha') != update.get('toSha')):
+                return self.promote(update['toSha'], update.get('runId', ''))
         # Identity writes may be lost for a candidate referenced only by an
         # interrupted intent, as well as for active/previous slots.
         for slot in state["slots"].values():
@@ -662,16 +655,38 @@ class Manager:
                 raise RuntimeError(f"Traffic is active but current junction reconciliation failed "
                                    f"(exit {completed.returncode}); run recover. {detail}")
 
-    def workers_start(self, sha, *, update_id=None):
+    def workers_start(self, sha, *, update_id=None, predecessor=None):
         from .worker_control import controller, verify_stopped
+        schema_path = self.config.directory / 'schema-deploy.json'
+        if schema_path.exists():
+            schema = read_json(schema_path)
+            if schema.get('phase') != 'complete':
+                update_path = self.config.directory / 'worker-update.json'
+                update = read_json(update_path) if update_path.exists() else {}
+                if (schema.get('phase') != 'web-ready' or schema.get('sha') != sha
+                        or not update_id or update.get('id') != update_id):
+                    raise RuntimeError('Schema transaction owns supervisor startup; run recovery')
         if self.config.bg.get("workersOwnershipConfirmed") is not True:
             raise RuntimeError("Confirm independent worker ownership in the migration runbook before starting business jobs")
-        path = self.config.directory / "background.json"
+        path = self.config.directory / ("background-candidate.json" if predecessor else "background.json")
         if path.exists():
             previous = read_json(path)
+            if predecessor and previous.get('workerUpdateId') != update_id:
+                verify_stopped(previous)
+                previous = None
+            if previous is None:
+                path.unlink()
+                return self.workers_start(sha, update_id=update_id, predecessor=predecessor)
             if previous.get('protocol') != 'worker-drain-v1':
                 raise RuntimeError('Legacy worker record requires an explicit reviewed migration')
             self.reconcile_background_process(previous)
+            if ((predecessor or (update_id and previous.get('workerUpdateId') == update_id))
+                    and previous.get('phase') == 'starting'
+                    and not Path(previous['readyFile']).exists()
+                    and not (previous.get('process') and processes.owned(previous['process']))):
+                # No readiness receipt and no launch tree: no service resume was
+                # attempted. Archive the failed candidate before staging a retry.
+                previous = self.workers_stop(record=previous)
             if previous.get("process") and processes.owned(previous["process"]):
                 if (previous["sha"] != sha or previous.get('phase') == 'draining'
                         or Path(previous["stopFile"]).exists()):
@@ -716,12 +731,24 @@ class Manager:
                                      creationflags=subprocess.CREATE_NO_WINDOW)
         if checked.returncode:
             raise RuntimeError("Background schema preflight failed; no business jobs started")
-        control.initialize(instance)
+        control.initialize(instance, predecessor=predecessor['instanceId'] if predecessor else None)
         # Durable launch intent allows recovery of the lost PID-write window.
-        record = {**spec, "process": None, "phase": "starting", "startedAt": utc()}
+        record = {**spec, "process": None, "phase": "starting", "startedAt": utc(), 'journalPath': str(path)}
+        record['jobName'] = 'Local\\PPLID-supervisor-' + instance
+        record['accountingFile'] = str(directory / 'accounting.json')
+        record['guardianStatusFile'] = str(directory / 'guardian-status.json')
         atomic_json(path, record)
+        def bound(identity):
+            record.update(process=identity, accountingReady=True)
+            atomic_json(path, record)
+        def witness_bound(identity):
+            record['guardian'] = {'pid': identity['pid'], 'created': identity['created']}
+            atomic_json(path, record)
         process = processes.launch([python, str(Path(__file__).with_name("background_worker.py")),
-                                    "--spec", str(spec_path), "--pplid-supervised"], directory / "worker.log")
+                                    "--spec", str(spec_path), "--pplid-supervised"], directory / "worker.log",
+                                   job_name=record['jobName'], bound=bound,
+                                   accounting_path=Path(record['accountingFile']),
+                                   guardian_status_path=Path(record['guardianStatusFile']), witness_bound=witness_bound)
         record["process"] = processes.identity(process.pid)
         atomic_json(path, record)
         self.wait_background(record)
@@ -747,7 +774,7 @@ class Manager:
             raise RuntimeError("Ambiguous background ownership; processes preserved")
         if matches:
             record["process"] = matches[0]
-            atomic_json(self.config.directory / "background.json", record)
+            atomic_json(Path(record.get('journalPath', self.config.directory / "background.json")), record)
 
     def wait_background(self, record):
         deadline = time.monotonic() + self.config.timeouts["startupSeconds"]
@@ -786,10 +813,10 @@ class Manager:
         self.save(state, "stopped")
         return state
 
-    def workers_stop(self):
+    def workers_stop(self, record=None, *, wait=True):
         from .worker_control import controller, verify_stopped
-        path = self.config.directory / "background.json"
-        record = read_json(path)
+        path = Path(record.get('journalPath', self.config.directory / 'background.json')) if record else self.config.directory / 'background.json'
+        record = record or read_json(path)
         self.reconcile_background_process(record)
         if record.get("phase") == "stopped":
             verify_stopped(record)
@@ -809,6 +836,9 @@ class Manager:
         control.request(record["instanceId"])
         record["phase"] = "draining"
         atomic_json(path, record)
+        if not wait and record.get('process') and processes.owned(record['process']):
+            Path(record['stopFile']).touch()
+            return record
         if record.get("process"):
             processes.stop(record["process"], Path(record["stopFile"]), self.config.timeouts["commandSeconds"])
         verify_stopped(record)

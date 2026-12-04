@@ -67,9 +67,13 @@ if (-not $ConfigPath) {
 }
 
 $ServerScript = Join-Path $OpsDir "server.py"
+$LauncherScript = Join-Path $OpsDir "tools\run_console.py"
 
 if (-not (Test-Path $ServerScript)) {
     throw "Ops console nao encontrado: $ServerScript"
+}
+if (-not (Test-Path $LauncherScript)) {
+    throw "Launcher do Ops Console nao encontrado: $LauncherScript. Atualize o pacote completo."
 }
 
 if (-not (Test-Path $ConfigPath)) {
@@ -239,7 +243,10 @@ if ($existingPid) {
     }
 }
 
-$args = @($ServerScript, $ConfigPath)
+$startupLogDir = Join-Path $OpsDir 'data\startup'
+New-Item -ItemType Directory -Path $startupLogDir -Force | Out-Null
+$startupLog = Join-Path $startupLogDir ("console-{0}-{1}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'), ([guid]::NewGuid().ToString('N')))
+$args = @($LauncherScript, '--startup-log', $startupLog, $ConfigPath)
 if ($Port -gt 0) {
     $args += $Port
 }
@@ -248,6 +255,7 @@ Write-Host "Iniciando Ops Console..."
 Write-Host "Python: $pythonExe"
 Write-Host "Diretorio: $OpsDir"
 Write-Host "Config: $ConfigPath"
+Write-Host "Log: $startupLog"
 
 Push-Location $OpsDir
 try {
@@ -266,7 +274,8 @@ try {
     for ($attempt = 0; $attempt -lt 60; $attempt++) {
         Start-Sleep -Milliseconds 500
         if ($serverProcess.HasExited) {
-            throw "Processo do Ops Console encerrou durante a inicializacao (exit code $($serverProcess.ExitCode))."
+            $diagnostic = if (Test-Path -LiteralPath $startupLog) { (Get-Content -LiteralPath $startupLog -Tail 12 -Encoding UTF8) -join [Environment]::NewLine } else { 'Log ainda nao foi criado.' }
+            throw "Processo do Ops Console encerrou durante a inicializacao (exit code $($serverProcess.ExitCode)). Log: $startupLog$([Environment]::NewLine)$diagnostic"
         }
         Clear-NetstatSnapshot
         # Windows venv launchers can delegate to a child Python process.
@@ -284,7 +293,7 @@ try {
         }
         Write-Host "Ops Console ativo: http://${lan}:$consolePort"
     } else {
-        throw "Processo iniciado, mas porta $consolePort nao respondeu em 30 segundos. Verifique logs."
+        throw "Processo iniciado, mas porta $consolePort nao respondeu em 30 segundos. Log: $startupLog"
     }
 } finally {
     Pop-Location

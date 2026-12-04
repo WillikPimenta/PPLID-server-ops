@@ -43,8 +43,10 @@ def unused_ports(count):
 
 
 @pytest.fixture
-def laboratory(tmp_path):
+def laboratory(tmp_path, monkeypatch):
     caddy = ROOT / ".local/bluegreen-tools/caddy-2.11.9/caddy.exe"
+    if not caddy.is_file():
+        caddy = ROOT.parents[1] / '.local/bluegreen-tools/caddy-2.11.9/caddy.exe'
     if not caddy.is_file():
         pytest.skip("Provision pinned Caddy with deploy/bluegreen/install_caddy.py")
     ports = unused_ports(7)
@@ -58,11 +60,21 @@ def laboratory(tmp_path):
                       "B": {"backendPort": ports[5], "frontendPort": ports[6]}}}}}
     config = Config(tmp_path, config_root, "MAIN")
     manager = Manager(config)
+    # This fixture builds a tiny SQLite web stub without application migrations.
+    # PostgreSQL migration behavior has its own integration laboratory.
+    monkeypatch.setattr('deploy.bluegreen.schema_deploy.run', lambda *a, **k: {'migrations': []})
     yield config, manager, config_root
     # Test cleanup only terminates processes whose exact identity was saved.
-    background = config.directory / 'background.json'
-    if background.exists():
-        record = json.loads(background.read_text(encoding='utf-8'))
+    records = []
+    for name in ('background.json', 'background-candidate.json'):
+        background = config.directory / name
+        if background.exists():
+            records.append(json.loads(background.read_text(encoding='utf-8')))
+    update_file = config.directory / 'worker-update.json'
+    if update_file.exists():
+        update = json.loads(update_file.read_text(encoding='utf-8'))
+        records.extend(update[key] for key in ('fromRecord', 'targetRecord') if update.get(key))
+    for record in records:
         if record.get('process'):
             processes.stop(record['process'], Path(record['stopFile']), 2, force=True)
     if config.state_path.exists():

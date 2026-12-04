@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import time
 
 import psutil
@@ -19,7 +20,7 @@ def identity(process_id: int) -> dict:
 def owned(record: dict) -> psutil.Process | None:
     try:
         process = psutil.Process(record["pid"])
-        if abs(process.create_time() - record["created"]) > .01:
+        if process.create_time() != record["created"]:
             return None
         if os.path.normcase(process.exe()) != os.path.normcase(record["exe"]):
             return None
@@ -48,12 +49,50 @@ def owns_pid(record: dict, process_id: int) -> bool:
         return False
 
 
-def launch(command: list[str], log: Path, *, cwd: Path | None = None, env=None):
+def launch(command: list[str], log: Path, *, cwd: Path | None = None, env=None,
+           job_name=None, bound=None, accounting_path=None, guardian_status_path=None, witness_bound=None):
     log.parent.mkdir(parents=True, exist_ok=True)
+    group = None
+    if job_name:
+        from .worker_protocol import _WindowsJob
+        group = _WindowsJob(job_name)
     with log.open("ab", buffering=0) as output:
         process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                    stdout=output, stderr=subprocess.STDOUT,
-                                   creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+                                   creationflags=(subprocess.CREATE_NO_WINDOW | (0x00000004 if group else 0)) if os.name == "nt" else 0)
+    if group:
+        try:
+            def before_resume():
+                actual = identity(process.pid)
+                receipt = accounting_path or log.with_suffix('.accounting.json')
+                os.set_handle_inheritable(group.handle, True)
+                startup = subprocess.STARTUPINFO()
+                startup.lpAttributeList = {'handle_list': [group.handle]}
+                try:
+                    # This witness is deliberately outside the work's Job Object.
+                    # Its inherited handle survives both supervisor and CLI exit.
+                    with log.open('ab', buffering=0) as output:
+                        witness = subprocess.Popen([sys.executable, str(Path(__file__).with_name('job_guardian.py')),
+                                          '--handle', str(group.handle), '--receipt', str(receipt),
+                                          '--status', str(guardian_status_path or receipt.with_suffix('.status.json')),
+                                          '--job', job_name, '--pid', str(actual['pid']),
+                                          '--created', str(actual['created'])],
+                                         startupinfo=startup, close_fds=True, stdin=subprocess.DEVNULL,
+                                         stdout=output, stderr=subprocess.STDOUT,
+                                         creationflags=subprocess.CREATE_NO_WINDOW)
+                        if witness_bound:
+                            witness_bound(identity(witness.pid))
+                finally:
+                    os.set_handle_inheritable(group.handle, False)
+                bound(actual)
+            group.assign_and_resume(process, before_resume=before_resume)
+        except BaseException:
+            if not group.resume_attempted:
+                process.terminate()
+                process.wait(timeout=10)
+            raise
+        finally:
+            group.close()
     return process
 
 

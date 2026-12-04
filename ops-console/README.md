@@ -280,6 +280,12 @@ O login exige o perfil RBAC `adm_portal` no MAIN. Bootstrap legado foi removido.
 Configure `OPS_SESSION_SECRET` com pelo menos 32 caracteres aleatorios em `.env.local`
 antes de reiniciar. Sessoes anteriores sao invalidadas.
 
+O arquivo fica em `ops-console/.env.local` e deve permanecer privado, fora do Git.
+O launcher grava diagnosticos em `ops-console/data/startup/console-*.log`, inclusive
+erros de importacao e de configuracao quando usa `pythonw.exe`. Cada log tem rotacao
+de 2 MiB com duas copias; em falha de inicializacao, o PowerShell informa o caminho
+e as ultimas linhas do erro. Nao substituir uma chave existente a cada reinicio.
+
 No PowerShell do servidor, a partir da pasta `ops-console`:
 
 ```powershell

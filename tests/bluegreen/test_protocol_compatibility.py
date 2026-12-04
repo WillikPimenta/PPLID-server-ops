@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from deploy.bluegreen.worker_control import CONTRACT, PREVIOUS_PROTOCOL_SHA256, controller
+from deploy.bluegreen.worker_control import CONTRACT, PREVIOUS_PROTOCOL_SHA256, PINNED_PROTOCOL_SHA256, HANDOFF_PROTOCOL_SHA256, controller
 
 
 @pytest.fixture
@@ -26,9 +26,27 @@ def test_current_protocol_is_accepted(release):
     assert controller(root, root / 'control').root == root / 'control'
 
 
+def test_protocol_before_admission_timestamps_remains_reviewed(release):
+    root, source = release
+    text = (Path(__file__).parent / 'fixtures/worker_protocol_timestamp.txt').read_text(encoding='utf-8').replace(
+        "'parentToken': _inherited_token,\n                          'admittedAt': time.time()})",
+        "'parentToken': _inherited_token})")
+    assert hashlib.sha256(text.encode()).hexdigest() == HANDOFF_PROTOCOL_SHA256
+    source.write_text(text, encoding='utf-8')
+    assert controller(root, root / 'control').root == root / 'control'
+
+
+def test_pinned_non_daemon_protocol_is_accepted_from_original_bytes(release):
+    root, source = release
+    original = (Path(__file__).parent / 'fixtures/worker_protocol_pinned.txt').read_bytes().replace(b'\r\n', b'\n')
+    assert hashlib.sha256(original).hexdigest() == PINNED_PROTOCOL_SHA256
+    source.write_bytes(original)
+    assert controller(root, root / 'control').root == root / 'control'
+
+
 def test_previous_protocol_is_accepted_for_pinned_slots(release):
     root, source = release
-    text = source.read_text(encoding='utf-8').replace(
+    text = (Path(__file__).parent / 'fixtures/worker_protocol_pinned.txt').read_text(encoding='utf-8').replace(
         '    # A short-lived drain may launch its successor immediately before exiting.\n'
         '    # Keep the owner alive until the child and its descendants release the lease.\n'
         '    threading.Thread(target=watch, name=\'worker-child-lease\', daemon=False).start()',

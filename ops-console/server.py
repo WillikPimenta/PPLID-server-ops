@@ -51,6 +51,7 @@ PROTECTED_API_PREFIXES = (
     "/api/v1/infra/",
     "/api/v1/runs/",
     "/api/v1/actions/",
+    "/api/v1/supervisor/",
     "/api/v1/host/",
     "/api/v1/diagnostics/",
     "/api/v1/monitoring",
@@ -1499,6 +1500,17 @@ class OpsConsoleHandler(BaseHTTPRequestHandler):
         status = 200 if result.get("ok") else 500
         self._send_json(result, status=status)
 
+    def _handle_action_supervisor(self, env_name: str, body: dict[str, Any]) -> None:
+        import server_supervisor
+        try:
+            result = server_supervisor.request(self.config, env_name, body)
+        except (ValueError, OSError, KeyError):
+            result = {'ok': False, 'error': 'Registros da acao indisponiveis ou invalidos; nenhuma substituicao foi forcada.'}
+        request_body = body if isinstance(body, dict) else {}
+        server_ops.audit_log(self.config, self._session_username(), 'supervisor_' + str(request_body.get('operation')),
+                             f"env={env_name} id={request_body.get('commandId')} accepted={bool(result.get('ok'))}")
+        self._send_json(result, status=202 if result.get('accepted') else 200 if result.get('ok') else 409)
+
     def _handle_console_update_status(self, query: dict[str, list[str]] | None = None) -> None:
         query = query or {}
         raw = (query.get("progress") or ["0"])[0]
@@ -1919,6 +1931,20 @@ class OpsConsoleHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Bloqueado ou nao autenticado"}, status=401)
                 return
             body = self._read_json_body()
+            orphan_prefix = '/api/v1/actions/supervisor/'
+            if path.startswith(orphan_prefix) and path.endswith('/orphan-records/archive'):
+                import server_orphan_records
+                env = path[len(orphan_prefix):].split('/')[0].upper()
+                operator = self._session_username()
+                try:
+                    result = server_orphan_records.run(self.config, env, operator, body)
+                    server_ops.audit_log(self.config, operator, 'orphan_record_request',
+                                         f"env={env} id={body.get('commandId')} result={result.get('result')}")
+                    self._send_json({'ok': True, **result})
+                except Exception:
+                    server_ops.audit_log(self.config, operator, 'orphan_record_refused', f'env={env}')
+                    self._send_json({'ok': False, 'error': 'Registro preservado: evidencia insuficiente, operacao concorrente ou banco indisponivel.'}, status=409)
+                return
             if path == "/api/v1/actions/promote":
                 self._handle_action_promote(body)
                 return
@@ -1931,6 +1957,7 @@ class OpsConsoleHandler(BaseHTTPRequestHandler):
                 ("/api/v1/actions/cancel/", self._handle_action_cancel),
                 ("/api/v1/actions/clear-block/", self._handle_action_clear_block),
                 ("/api/v1/actions/restart/", self._handle_action_restart),
+                ("/api/v1/actions/supervisor/", self._handle_action_supervisor),
                 ("/api/v1/actions/disable/", self._handle_action_disable),
                 ("/api/v1/actions/enable/", self._handle_action_enable),
             ):
@@ -1982,6 +2009,24 @@ class OpsConsoleHandler(BaseHTTPRequestHandler):
 
         if is_api_protected(path) and not self._require_unlocked_session():
             self._send_json({"error": "Bloqueado ou nao autenticado"}, status=401)
+            return
+
+        if path.startswith('/api/v1/supervisor/'):
+            if path.endswith('/orphan-records'):
+                import server_orphan_records
+                env = path[len('/api/v1/supervisor/'):].split('/')[0].upper()
+                try:
+                    self._send_json(server_orphan_records.run(self.config, env, self._session_username()))
+                except Exception:
+                    self._send_json({'error': 'Consulta indisponivel; nenhuma recuperacao executada.'}, status=409)
+                return
+            import server_supervisor
+            env_name = path.removeprefix('/api/v1/supervisor/').strip('/').upper()
+            command_id = (parse_qs(parsed.query).get('commandId') or [''])[0]
+            try:
+                self._send_json(server_supervisor.status(self.config, env_name, command_id))
+            except (ValueError, OSError):
+                self._send_json({'error': 'Status da acao indisponivel.'}, status=400)
             return
 
         if path.startswith('/api/v1/actions/deploy-status/'):
@@ -2639,6 +2684,8 @@ def run_server(host: str, port: int, config_path: Path) -> None:
     config["_configPath"] = str(config_path)
     OpsConsoleHandler.config = config
     OpsConsoleHandler.config_path = config_path
+    import server_attempts
+    server_attempts.reconcile(config)
 
     server = ThreadingHTTPServer((host, port), OpsConsoleHandler)
     lan_ip = config.get("lanIp", host)
@@ -2647,12 +2694,15 @@ def run_server(host: str, port: int, config_path: Path) -> None:
     server_automations.start_automation_runtime_bootstrap(config)
     server_monitoring.start_monitoring_collector(config)
     server_host.start_host_collector(config)
+    import server_worker_recovery
+    server_worker_recovery.start(config)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nEncerrando...")
         server.shutdown()
     finally:
+        server_worker_recovery.stop()
         server_host.stop_host_collector()
         server_monitoring.stop_monitoring_collector()
 

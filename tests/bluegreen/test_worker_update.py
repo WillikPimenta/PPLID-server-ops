@@ -204,6 +204,19 @@ def test_no_supervisor_is_not_implicitly_enabled(rotation):
     assert not log
 
 
+def test_overlap_checkpoints_continuous_services_without_replaying_one_shot_robot(rotation):
+    transaction, manager, control, _, _, leases = rotation
+    one_shot = control.reserve('robot:one-shot', unique=True)
+    leases.append(one_shot)
+    value = {'overlap': True}
+    record = read_json(transaction.background)
+    transaction.checkpoint(value, record)
+    assert value['nonResumable'] == ['one-shot']
+    assert value['robots'] == ['prioridades_nh', 'production']
+    assert 'one-shot' not in update._unseal(value['snapshotBlob'])
+    assert any(u['kind'] == 'robot:one-shot' for u in control.status()['units'])
+
+
 def test_launch_succeeded_but_result_was_lost_reuses_target_generation(rotation):
     transaction, manager, _, _, log, _ = rotation
     original = manager.workers_start
