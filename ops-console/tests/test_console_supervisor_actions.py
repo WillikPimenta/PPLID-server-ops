@@ -7,6 +7,32 @@ import server_ops
 import server_supervisor as supervisor
 
 
+@pytest.mark.parametrize('method', ['do_GET', 'do_POST'])
+def test_orphan_routes_reject_locked_or_unauthenticated_operator(monkeypatch, method):
+    import server_orphan_records
+    handler = object.__new__(server.OpsConsoleHandler)
+    handler.path = '/api/v1/supervisor/DEV/orphan-records' if method == 'do_GET' else '/api/v1/actions/supervisor/DEV/orphan-records/archive'
+    handler._require_unlocked_session = Mock(return_value=None)
+    handler._send_json = Mock()
+    handler._read_json_body = Mock()
+    adapter = Mock(side_effect=AssertionError('unauthorized adapter call'))
+    monkeypatch.setattr(server_orphan_records, 'run', adapter)
+    getattr(handler, method)()
+    assert handler._send_json.call_args.kwargs['status'] == 401
+    adapter.assert_not_called()
+    handler._read_json_body.assert_not_called()
+
+
+@pytest.mark.parametrize('roles, allowed', [([], False), (['operador'], False), (['adm_portal'], True)])
+def test_console_login_requires_existing_administrator_role(monkeypatch, roles, allowed):
+    from io import BytesIO
+    opener = Mock()
+    opener.open.side_effect = [BytesIO(json.dumps({'csrfToken': 'test-only'}).encode()),
+                              BytesIO(json.dumps({'username': 'test-user', 'access': {'roles': roles}}).encode())]
+    monkeypatch.setattr(server.urllib.request, 'build_opener', lambda *args: opener)
+    assert bool(server.validate_django_login('http://synthetic.invalid', 'test-user', 'fake')) is allowed
+
+
 def test_manual_routes_are_authenticated():
     assert server.is_api_protected('/api/v1/supervisor/MAIN')
     assert server.is_api_protected('/api/v1/actions/supervisor/MAIN')

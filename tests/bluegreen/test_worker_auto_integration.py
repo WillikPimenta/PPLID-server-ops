@@ -36,42 +36,36 @@ def test_console_finishes_existing_transaction_and_retains_long_work(dev_lab, ma
     config, manager, local, console = dev_lab
     first, second = make_release(config, 'a'), make_release(config, 'b')
     old_backend, new_backend = install_services(config, first), install_services(config, second)
-    manager.prepare(first)
+    manager.prepare(second)
     manager.activate()
     (old_backend / 'synthetic-hold').touch()
     old = manager.workers_start(first)
     until((old_backend / 'synthetic-busy').exists)
     client = RemoteService('robots', path=config.directory / 'supervisor-control.json', environment='DEV')
     assert client.start('production')[0]
-    original_update = manager.update_workers
-    def short_worker_wait(*args, **kwargs):
-        config.timeouts['commandSeconds'] = .2
-        return original_update(*args, **kwargs)
-    monkeypatch.setattr(manager, 'update_workers', short_worker_wait)
     try:
-        with pytest.raises(RuntimeError, match='Successor accepting'):
-            manager.promote(second)
-        target = read_json(config.directory / 'background.json')
+        assert WorkerUpdate(manager).advance_once(second)['phase'] == 'quiescing'
         before = manager.read()
         started = time.monotonic()
         console.tick(local, 'DEV')
         assert time.monotonic() - started < 10
         assert not (old_backend / 'synthetic-completed').exists()
-        assert client.start('prioridades_nh')[0]
+        assert not (new_backend / 'robot-starts').exists()
         # Holding the deploy mutex defers the automatic pass, without starting another CLI transaction.
         with environment_lock('DEV', config.root):
             assert console.run_reconcile(local, 'DEV')['reason'] == 'lock_busy'
         (old_backend / 'synthetic-finish').touch()
         until(lambda: Path(old['stoppedFile']).exists())
-        console.tick(local, 'DEV')
-        console.tick(local, 'DEV')  # Restart/repeat uses the same journal and IDs.
+        console.tick(local, 'DEV', now=time.time() + 31)
+        console.tick(local, 'DEV', now=time.time() + 62)  # Same journal and IDs.
         assert read_json(config.directory / 'worker-update.json')['phase'] == 'complete'
-        assert read_json(config.directory / 'background.json')['instanceId'] == target['instanceId']
+        target = read_json(config.directory / 'background.json')
+        assert target['sha'] == second and target['instanceId'] != old['instanceId']
         after = manager.read()
         for key in ('slots', 'active', 'proxy', 'phase', 'intent'):
             assert after.get(key) == before.get(key)
         assert 'backgroundUpdateError' not in after
-        assert (new_backend / 'robot-starts').read_text().splitlines() == ['production', 'prioridades_nh']
+        assert (new_backend / 'robot-starts').read_text().splitlines() == ['production']
     finally:
         (old_backend / 'synthetic-finish').touch()
         config.timeouts['commandSeconds'] = 10
@@ -82,11 +76,12 @@ def test_automatic_pass_retries_unready_candidate_and_recovers_publication_inter
     config, manager, local, console = dev_lab
     first, second = make_release(config, 'c'), make_release(config, 'd')
     old_backend, new_backend = install_services(config, first), install_services(config, second)
-    manager.prepare(first)
+    manager.prepare(second)
     manager.activate()
     (old_backend / 'synthetic-hold').touch()
     manager.workers_start(first)
     until((old_backend / 'synthetic-busy').exists)
+    (old_backend / 'synthetic-finish').touch()
     apps = new_backend / 'samplejobs/apps.py'
     apps.write_text(apps.read_text() + '''
             if not Path('allow-start').exists():
@@ -94,8 +89,8 @@ def test_automatic_pass_retries_unready_candidate_and_recovers_publication_inter
 ''')
     try:
         with pytest.raises(RuntimeError, match='supervisor exited'):
-            manager.promote(second)
-        config.timeouts['commandSeconds'] = .2
+            WorkerUpdate(manager).rotate(second)
+        config.timeouts['commandSeconds'] = 10
         with environment_lock('DEV', config.root):
             assert reconcile_once(manager)['outcome'] == 'pending'
         assert not (new_backend / 'synthetic-ticks').exists()
@@ -105,7 +100,7 @@ def test_automatic_pass_retries_unready_candidate_and_recovers_publication_inter
         def interrupted(self, value, step=None):
             nonlocal failed
             original(self, value, step)
-            if step == 'overlap-transferring' and not failed:
+            if step == 'resuming' and not failed:
                 failed = True
                 raise OSError(errno.EINTR, 'interrupted publication')
         with monkeypatch.context() as patches:
@@ -117,7 +112,7 @@ def test_automatic_pass_retries_unready_candidate_and_recovers_publication_inter
         staged = value['targetInstanceId']
         (old_backend / 'synthetic-finish').touch()
         for attempt in range(10):
-            console.tick(local, 'DEV')
+            console.tick(local, 'DEV', now=time.time() + 31 * (attempt + 1))
             if read_json(config.directory / 'worker-update.json')['phase'] == 'complete':
                 break
             time.sleep(.2)

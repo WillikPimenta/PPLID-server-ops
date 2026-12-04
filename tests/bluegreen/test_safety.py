@@ -132,7 +132,10 @@ def test_commit_exhaustion_blocks_workers_and_build_before_launch(laboratory, mo
                         lambda *a, **k: pytest.fail('Resource rejection must precede build'))
     with pytest.raises(RuntimeError, match='commit headroom'):
         pipeline(config, manager, 'a' * 8, 'guarded-build')
-    assert not (config.root / 'logs/runs/guarded-build').exists()
+    # Rejected builds still finalize their attempt so the console does not
+    # retain an obsolete running state. No build/process launch occurred.
+    assert read_json(config.root / 'logs/runs/guarded-build/run-summary.json')['result'] == 'failed'
+    assert read_json(config.root / 'deploy-state.json')['attemptRunning'] is False
 
 
 def test_disk_exhaustion_is_rejected(laboratory, monkeypatch):
