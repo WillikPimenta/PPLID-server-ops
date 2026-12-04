@@ -76,3 +76,11 @@ Falhas iniciais de fixtures foram corrigidas: representação de AutoField no pr
 | Fila retomou | Nova tentativa ou progresso posterior ao arquivamento, observado no PostgreSQL; arquivar sozinho não comprova retomada |
 
 O console mostra a ação nos detalhes do ambiente, seção **Registros de execução órfãos**. Para homologar a retomada, enfileirar apenas jobs sintéticos identificados, executar a recuperação autorizada de um registro confirmado e observar início/progresso posterior na mesma lane, sem reiniciar o PC ou iniciar jobs extras pela ação de arquivamento.
+
+## Correção posterior: diagnóstico de inicialização do console
+
+O checkout local não possuía `OPS_SESSION_SECRET`, já obrigatória para sessões administrativas. A falha era escondida pelo uso de `pythonw.exe`, e o PowerShell mostrava apenas exit code 1. A chave foi configurada somente no arquivo local ignorado pelo Git, sem exibir seu valor.
+
+O launcher agora redireciona a saída do processo oculto para logs com rotação de 2 MiB e duas cópias, incluindo exceções de importação e configuração. O script informa o caminho e as últimas linhas quando a inicialização falha. Não altera ou regenera chaves existentes.
+
+Validação: 15 testes aprovados de launcher Python/Pythonw, execução do PowerShell com servidor falso, restart e autenticação. A configuração e a chave locais foram validadas sem iniciar coletores, pois o arquivo local tem MAIN habilitado. Nenhum acesso ao MAIN foi necessário.
