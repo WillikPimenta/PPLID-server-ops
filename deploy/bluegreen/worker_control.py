@@ -15,6 +15,7 @@ PREVIOUS_PROTOCOL_SHA256 = '18eee816f5d506b77551ceba5645ef25045e5adf21479e1bcd33
 PINNED_PROTOCOL_SHA256 = 'c134669530467cfcab18de43857511cf1c7228ffe774bc6b1156e680cbf1a8ca'
 HANDOFF_PROTOCOL_SHA256 = '435978788fa8a797949af4464e942d93d5e3ddb8edf0a6aed8c83f46412b7f51'
 TIMESTAMP_PROTOCOL_SHA256 = '48463ccc9be478587b30cf23be183464d6fd57da08cde1256a84e7370580d1a8'
+PRE_PID_REUSE_FIX_SHA256 = '1fd09f6d390448e662160aa9f9b3bbbc1d38ca9816f9c70d9991a22f1ca55e88'
 
 
 def controller(release, directory):
@@ -29,7 +30,8 @@ def controller(release, directory):
     canonical = Path(__file__).with_name('worker_protocol.py')
     normalize = lambda path: path.read_bytes().replace(b'\r\n', b'\n')
     supported = {hashlib.sha256(normalize(canonical)).hexdigest(), PREVIOUS_PROTOCOL_SHA256,
-                     PINNED_PROTOCOL_SHA256, HANDOFF_PROTOCOL_SHA256, TIMESTAMP_PROTOCOL_SHA256}
+                     PINNED_PROTOCOL_SHA256, HANDOFF_PROTOCOL_SHA256, TIMESTAMP_PROTOCOL_SHA256,
+                     PRE_PID_REUSE_FIX_SHA256}
     if hashlib.sha256(normalize(source)).hexdigest() not in supported:
         raise RuntimeError('Application worker protocol differs from the reviewed ops version')
     bridge = release / 'backend/apps/automacoes/supervisor_control.py'

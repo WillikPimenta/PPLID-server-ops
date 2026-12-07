@@ -42,10 +42,10 @@ def _identity(pid):
 def _alive(identity):
     import psutil
     try:
-        actual = _identity(identity['pid'])
-        if actual['created'] != identity['created']:
+        process = psutil.Process(identity['pid'])
+        if process.create_time() != identity['created']:
             return False
-        if actual != identity:
+        if process.exe() != identity['exe'] or process.cmdline() != identity['cmdline']:
             raise RuntimeError('Worker process identity changed; ownership is unconfirmed')
         return True
     except psutil.NoSuchProcess:
