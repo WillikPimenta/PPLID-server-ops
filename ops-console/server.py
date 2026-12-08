@@ -996,6 +996,7 @@ def build_overview(config: dict[str, Any], *, lite: bool = False) -> dict[str, A
                     target_sha=str(deploy_state.get('targetSha') or ''),
                 ) if deploy_state.get('runId') and display_phase in ('deploying', 'deploy_pending', 'failed') else None,
                 "blueGreen": server_ops.bluegreen_status(config, env_name),
+                "portalRelease": server_ops.portal_release_status(base_dir, env_name),
                 "phase": stored_phase,
                 "displayPhase": display_phase,
                 "pipelineStatus": pipeline_status,
@@ -1153,6 +1154,7 @@ def build_overview(config: dict[str, Any], *, lite: bool = False) -> dict[str, A
         environments[env_name] = {
             **stored,
             "blueGreen": server_ops.bluegreen_status(config, env_name),
+            "portalRelease": server_ops.portal_release_status(base_dir, env_name),
             "enabled": env_enabled,
             "phase": stored_phase,
             "displayPhase": display_phase,
@@ -1445,6 +1447,12 @@ class OpsConsoleHandler(BaseHTTPRequestHandler):
         )
         status = 200 if result.get("ok") else 500
         self._send_json(result, status=status)
+
+    def _handle_action_notes_retry(self, env_name: str, body: dict[str, Any]) -> None:
+        result = server_ops.action_retry_portal_release(self.config, env_name)
+        server_ops.audit_log(self.config, self._session_username(), 'portal-notes-retry',
+                             f'env={env_name} ok={result.get("ok")}')
+        self._send_json(result, status=200 if result.get('ok') else 409)
 
     def _handle_action_redeploy(self, env_name: str, body: dict[str, Any]) -> None:
         result = server_ops.action_redeploy(
@@ -1953,6 +1961,7 @@ class OpsConsoleHandler(BaseHTTPRequestHandler):
                 return
             for prefix, handler in (
                 ("/api/v1/actions/rollback/", self._handle_action_rollback),
+                ("/api/v1/actions/notes-retry/", self._handle_action_notes_retry),
                 ("/api/v1/actions/redeploy/", self._handle_action_redeploy),
                 ("/api/v1/actions/cancel/", self._handle_action_cancel),
                 ("/api/v1/actions/clear-block/", self._handle_action_clear_block),

@@ -148,6 +148,7 @@ OC.renderDrawerContent = function renderDrawerContent(row) {
         <dt>DB (runtime)</dt><dd>${OC.plain(runtime.database, "—")}</dd>
       </dl>
       ${OC.servicesHtml(data.services)}
+      ${OC.portalNotesHtml?.(data.portalRelease, !envEnabled || busy) || ''}
       ${OC.supervisorControlsHtml?.(row.environment, data.blueGreen, !envEnabled || busy) || ''}
       <p class="drawer-hint">Rollback reverte código; migrações de schema podem exigir ação manual.</p>
       <div class="drawer-actions">
@@ -243,6 +244,7 @@ OC.renderDrawerContent = function renderDrawerContent(row) {
     });
   });
   OC.bindSupervisorControls?.(body, row.environment);
+  OC.bindPortalNotes?.(body, row.environment);
 
   if (OC.drawerActiveTab === "logs") {
     OC.loadDrawerLogs(row.environment, row.sha, row.runId);

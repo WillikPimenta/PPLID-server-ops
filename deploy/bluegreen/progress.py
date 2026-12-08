@@ -13,7 +13,7 @@ def step(config, run_id, identity, status, message):
         entry = {'id': identity, 'startedAt': utc()}
         rows.append(entry)
     entry.update(status=status, message=message, updatedAt=utc())
-    if status in ('success', 'error', 'skipped'):
+    if status in ('success', 'error', 'skipped', 'warning'):
         entry['finishedAt'] = utc()
     else:
         entry.pop('finishedAt', None)

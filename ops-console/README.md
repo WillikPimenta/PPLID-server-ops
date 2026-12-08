@@ -1,5 +1,8 @@
 # Console de Operações PPLID
 
+A publicação automática das notas do portal, o status de pendência e a retentativa
+estão documentados em [Notas de atualização no deploy](../deploy/PORTAL_RELEASE_NOTES.md).
+
 Na Visão geral, o histórico de deploy oferece **Copiar log completo**, incluindo
 as linhas dos arquivos e da base local, com padrões reconhecidos de credenciais ocultados. Cópias
 limitadas a 5 milhões de caracteres ou com fontes indisponíveis são sinalizadas.

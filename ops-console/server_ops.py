@@ -495,6 +495,25 @@ def action_cleanup_orphan_bots(config: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def portal_release_status(base_dir: Path, env_name: str) -> dict[str, Any] | None:
+    try:
+        value = json.loads((base_dir / 'deploy' / env_name / 'portal-release.json').read_text(encoding='utf-8-sig'))
+        return {key: value.get(key) for key in ('phase', 'message', 'version', 'shaFull', 'runId', 'updatedAt')}
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def action_retry_portal_release(config: dict[str, Any], env_name: str) -> dict[str, Any]:
+    disabled = require_env_enabled(config, env_name)
+    if disabled:
+        return disabled
+    base = get_base_dir(config)
+    if is_deploy_busy(base, env_name):
+        return {'ok': False, 'error': 'Deploy em andamento neste ambiente.'}
+    result = run_powershell(base / 'ops/deploy/retry_portal_release.ps1', ['-Environment', env_name], timeout=180)
+    return {**result, 'portalRelease': portal_release_status(base, env_name)}
+
+
 def action_rollback(
     config: dict[str, Any],
     env_name: str,
@@ -2269,7 +2288,7 @@ def load_deploy_progress(
 
 
 RUN_LOG_NAMES = ("pipeline.log", "build.log", "validate.log", "promote.log", "rollback.log", "migrations.log",
-                 "bluegreen-prepare.log", "bluegreen.log")
+                 "bluegreen-prepare.log", "bluegreen.log", "portal-release.log")
 
 STEP_LABELS = {
     "prepare": "Preparacao",
@@ -2281,6 +2300,7 @@ STEP_LABELS = {
     "restart_services": "Publicacao",
     "health_check": "Health check",
     "publish_done": "Pos-deploy",
+    "portal_release": "Notas de atualização",
     "bluegreen_publication": "Publicação blue-green",
 }
 

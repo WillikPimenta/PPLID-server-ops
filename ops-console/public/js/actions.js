@@ -5,7 +5,7 @@
 
   const inFlightActions = new Set();
   const orphanIds = new Map();
-  const actionTimeouts = { rollback: 315000, redeploy: 240000, 'clear-block': 240000,
+  const actionTimeouts = { 'notes-retry': 195000, rollback: 315000, redeploy: 240000, 'clear-block': 240000,
     cancel: 135000, restart: 90000, disable: 150000, enable: 330000, promote: 240000 };
   OC.postAction = async function postAction(url, body = {}, options = {}) {
     if (inFlightActions.has(url)) throw new Error('Esta ação já está em andamento. Aguarde o resultado.');
@@ -178,6 +178,21 @@
           sha: root.querySelector('[data-supervisor-sha]')?.value.trim(),
           interruptAfterTimeout: root.querySelector('[data-supervisor-interrupt]')?.checked === true,
           drainTimeout: 600})));
+    });
+  };
+
+  OC.portalNotesHtml = function (receipt, disabled) {
+    if (!receipt) return '';
+    return `<div role="status"><p>${OC.escapeHtml(receipt.message || '')}${receipt.version ? ` · ${OC.escapeHtml(receipt.version)}` : ''}</p>
+      ${receipt.phase === 'pending' ? `<button type="button" class="btn btn-secondary btn-sm" data-notes-retry ${disabled ? 'disabled' : ''}>Tentar publicar notas novamente</button>` : ''}</div>`;
+  };
+  OC.bindPortalNotes = function (root, env) {
+    root.querySelectorAll('[data-notes-retry]').forEach(btn => {
+      btn.addEventListener('click', () => OC.withActionButton(btn, async () => {
+        const result = await OC.postAction(`/api/v1/actions/notes-retry/${env}`);
+        OC.showToast(result.portalRelease?.message || 'Notas publicadas', result.ok ? 'success' : 'error');
+        OC.refresh?.();
+      }));
     });
   };
 
