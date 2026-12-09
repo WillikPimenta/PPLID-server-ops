@@ -7,7 +7,7 @@ param(
     [string]$RunId = '',
     [string]$MachineConfig = '',
     [string]$CommandId = '',
-    [int]$DrainTimeout = 600,
+    [int]$DrainTimeout,
     [switch]$InterruptAfterTimeout
 )
 $ErrorActionPreference = 'Stop'
@@ -25,7 +25,7 @@ try {
     if ($Sha) { $arguments += @('--sha', $Sha) }
     if ($RunId) { $arguments += @('--run-id', $RunId) }
     if ($CommandId) { $arguments += @('--command-id', $CommandId) }
-    $arguments += @('--drain-timeout', $DrainTimeout)
+    if ($PSBoundParameters.ContainsKey('DrainTimeout')) { $arguments += @('--drain-timeout', $DrainTimeout) }
     if ($InterruptAfterTimeout) { $arguments += '--interrupt-after-timeout' }
     & $python @arguments
     $code = $LASTEXITCODE
