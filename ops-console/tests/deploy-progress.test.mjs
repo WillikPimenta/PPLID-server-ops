@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
-function context() {
+function context(document = {}) {
   const OC = { ENV_ORDER: ['MAIN'], escapeHtml: s => String(s ?? ''), fixMojibake: s => s,
     STATUS_META: {}, formatLiveDuration: () => '1s' };
-  const ctx = { window: { OpsConsole: OC }, document: {}, setInterval, clearInterval, setTimeout, Date };
-  for (const name of ['history', 'deploy-progress', 'deploy-drawer']) {
+  const ctx = { window: { OpsConsole: OC }, document, setInterval, clearInterval, setTimeout, Date };
+  for (const name of ['history', 'deploy-progress', 'deploy-drawer', 'drawer']) {
     vm.runInNewContext(readFileSync(new URL(`../public/js/${name}.js`, import.meta.url), 'utf8'), ctx);
   }
   return OC;
@@ -44,6 +44,52 @@ test('environment history keeps the latest successful deployment with its logs',
   const [row] = OC.getHistoryForEnv(overview, 'MAIN');
   assert.equal(row.runId, 'new-release');
   assert.equal(OC.isHistoryRowActive(row, overview.environments.MAIN), true);
+});
+
+test('only the current deployment exposes environment controls, including when a SHA was redeployed', () => {
+  const body = { innerHTML: '', querySelectorAll: () => [], querySelector: () => null };
+  const OC = context({ getElementById: id => id === 'drawer-body' ? body : null });
+  Object.assign(OC, {
+    phaseToStatusKey: () => 'success',
+    eventTypeToStatusKey: () => 'success',
+    statusBadgeHtml: () => '',
+    formatDate: () => '',
+    formatDuration: () => '',
+    servicesHtml: () => '',
+    supervisorControlsHtml: () => '<button data-supervisor-operation="start">Ligar</button>',
+  });
+  const event = (runId, at, sha) => ({
+    environment: 'MAIN', type: 'deploy_success', result: 'success', runId, at, sha,
+  });
+  const data = { deployedSha: '94b2a66d', lastDeployResult: 'success', phase: 'healthy' };
+  OC.lastOverview = {
+    repoUrl: 'https://github.example/project.git',
+    environments: { MAIN: data },
+    events: [
+      event('old-release', '2026-12-07T09:42:00Z', 'abcdef01'),
+      event('previous-run', '2026-12-08T09:42:00Z', '94b2a66d'),
+      event('active-run', '2026-12-09T09:42:00Z', '94b2a66d'),
+    ],
+  };
+  const [active, previous, oldest] = OC.getHistoryForEnv(OC.lastOverview, 'MAIN');
+  OC.renderDrawerContent(active);
+  assert.match(body.innerHTML, /drawer-btn-redeploy/);
+  assert.match(body.innerHTML, /data-supervisor-operation/);
+  assert.match(body.innerHTML, /data-drawer-tab="env"/);
+
+  for (const row of [previous, oldest]) {
+    OC.drawerActiveTab = 'env';
+    OC.renderDrawerContent(row);
+    assert.equal(OC.drawerActiveTab, 'summary');
+    assert.doesNotMatch(body.innerHTML, /drawer-btn-|data-supervisor-operation|data-drawer-tab="(?:env|database)"/);
+    assert.match(body.innerHTML, /data-drawer-tab="logs"/);
+    assert.match(body.innerHTML, new RegExp('/commit/' + row.sha));
+  }
+
+  data.deployedSha = 'deadbeef';
+  OC.renderDrawerContent(active);
+  assert.equal(OC.drawerCanManage, false);
+  assert.doesNotMatch(body.innerHTML, /drawer-btn-redeploy/);
 });
 
 test('raw preparation logs and publication events are visible', () => {

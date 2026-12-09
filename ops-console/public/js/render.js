@@ -970,6 +970,11 @@
 
   OC.refreshDeployView = async function refreshDeployView(overview, options = {}) {
     OC.renderDashboard(overview, options);
+    const selected = OC.drawerSelectedRow;
+    if (OC.drawerMode === "detail" && selected && !selected.isPrimary) {
+      const active = OC.isHistoryRowActive(selected, overview?.environments?.[selected.environment], overview);
+      if (active !== OC.drawerCanManage) OC.renderDrawerContent(selected);
+    }
     if (OC.drawerMode === "history" && OC.historyDrawerEnv && document.getElementById("deployment-drawer")?.classList.contains("open")) {
       let rows = OC.getHistoryForEnv(overview, OC.historyDrawerEnv);
       if (OC.historyRowsNeedEnrich(rows)) {

@@ -50,13 +50,12 @@
     return data.deployedSha || data.deployCommit?.sha || data.activeSha || "—";
   };
 
-  OC.isHistoryRowActive = function isHistoryRowActive(row, envData) {
+  OC.isHistoryRowActive = function isHistoryRowActive(row, envData, overview = OC.lastOverview) {
     const data = envData || row?.envData || {};
     const activeSha = OC.resolveDeployedSha(data);
     if (!activeSha || activeSha === "—" || !row?.sha || row.sha === "—") return false;
-    const shaMatch =
-      row.sha === activeSha || row.sha.startsWith(activeSha) || activeSha.startsWith(row.sha);
-    if (!shaMatch) return false;
+    const matchesActiveSha = (sha) => sha && (sha.startsWith(activeSha) || activeSha.startsWith(sha));
+    if (!matchesActiveSha(row.sha)) return false;
     if (row.isRunning || row.statusKey === "failed" || row.result === "failed") return false;
     if (["failed", "error", "building", "validating", "promoting", "deploying"].includes(row.statusKey)) {
       return false;
@@ -65,7 +64,12 @@
       const phase = data.displayPhase || data.phase;
       return phase !== "failed" && data.lastDeployResult !== "failed";
     }
-    return row.statusKey === "success" || row.result === "success";
+    if (row.statusKey !== "success" && row.result !== "success") return false;
+    return !(overview?.events || []).some((event) =>
+      event.environment === row.environment &&
+      (event.type === "deploy_success" || (event.type === "rollback_success" && event.result === "success")) &&
+      parseTime(event.at) > row.sortAt && matchesActiveSha(OC.parseEventSha(event))
+    );
   };
 
   OC.resetDrawerBodyScroll = function resetDrawerBodyScroll() {

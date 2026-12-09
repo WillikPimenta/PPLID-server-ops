@@ -64,12 +64,12 @@ OC.renderDrawerContent = function renderDrawerContent(row) {
   if (!body) return;
   OC.resetDrawerBodyScroll?.();
 
-  const data = row.envData || {};
+  const data = OC.lastOverview?.environments?.[row.environment] || row.envData || {};
   const phase = data.displayPhase || data.phase || "idle";
   const runtime = data.runtime || {};
   const cc = data.currentCommit || {};
   const dc = data.deployCommit || {};
-  const commitSubject = row.subject || dc.subject || cc.subject || data.gitCommitSubject || "";
+  const commitSubject = row.subject || (row.isPrimary ? dc.subject || cc.subject || data.gitCommitSubject : "") || "";
   const deployedSha = OC.resolveDeployedSha(data);
   const selectedSha = row.sha || "—";
   const repoSha = data.repoSha || data.currentCommit?.sha || data.gitSha || "—";
@@ -84,8 +84,11 @@ OC.renderDrawerContent = function renderDrawerContent(row) {
   const homBusy = (homOverview.displayPhase || homOverview.phase) === "deploying";
   const homEnabled = homOverview.enabled !== false;
   const promoteDisabled = !envEnabled || !homEnabled || busy || homBusy;
-  const isCurrentDeploy = row.isRunning || (busy && row.runId && data.deployState?.runId === row.runId);
-  const isActiveRun = OC.isHistoryRowActive ? OC.isHistoryRowActive(row, data) : false;
+  const isCurrentDeploy = busy && (row.isPrimary || (row.runId && data.deployState?.runId === row.runId));
+  const isActiveRun = OC.isHistoryRowActive(row, data);
+  const canManage = Boolean(row.isPrimary || isActiveRun);
+  OC.drawerCanManage = canManage;
+  if (!canManage && ["database", "env"].includes(OC.drawerActiveTab)) OC.drawerActiveTab = "summary";
   const runKindLabel = isCurrentDeploy
     ? "Deploy em andamento"
     : isActiveRun
@@ -93,23 +96,23 @@ OC.renderDrawerContent = function renderDrawerContent(row) {
       : row.isPrimary ? "Ambiente" : "Deploy histórico";
 
   let alerts = "";
-  if (!envEnabled) {
+  if (canManage && !envEnabled) {
     alerts += `<div class="alert alert-warn">Ambiente desativado — watch, deploy e probes pausados. Use Ativar para voltar a operar.</div>`;
   }
   const lastDeploy = data.lastDeploy || {};
   const alertMsg = row.isPrimary ? lastDeploy.message || data.lastDeployMessage
     : row.result === "failed" || row.result === "timeout" ? row.message : "";
-  if (data.deployPending || (data.shaInSync === false && repoSha !== "—" && deployedSha !== "—")) {
+  if (canManage && (data.deployPending || (data.shaInSync === false && repoSha !== "—" && deployedSha !== "—"))) {
     alerts += `<div class="alert alert-drift">Deploy pendente: disco <code>${OC.escapeHtml(repoSha)}</code> ≠ implantado <code>${OC.escapeHtml(deployedSha)}</code></div>`;
   }
-  if (data.updatePending) {
+  if (canManage && data.updatePending) {
     const origin = data.originShaShort || (data.originSha || "").slice(0, 7);
     alerts += `<div class="alert alert-pending">Atualização detectada no GitHub${origin ? ` (origin: <code>${OC.escapeHtml(origin)}</code>)` : ""}</div>`;
   }
   if (alertMsg) {
     const cls = (lastDeploy.result || data.lastDeployResult) === "warning" ? "alert alert-warn" : "alert alert-error";
     alerts += `<div class="${cls}">${OC.escapeHtml(OC.fixMojibake(alertMsg))}</div>`;
-  } else if (runtime.error && phase !== "healthy") {
+  } else if (canManage && runtime.error && phase !== "healthy") {
     alerts += `<div class="alert alert-error">${OC.escapeHtml(runtime.error)}</div>`;
   }
 
@@ -124,7 +127,10 @@ OC.renderDrawerContent = function renderDrawerContent(row) {
   const resultLabel = OC.STATUS_META[runResult]?.label || (runResult === "timeout" ? "Tempo limite excedido" : runResult) || "—";
   const duration = row.isRunning ? OC.formatLiveDuration(row.startedAt)
     : OC.formatDuration(row.durationSeconds == null ? null : Math.round(row.durationSeconds));
-  const services = OC.servicesHtml(data.services);
+  const services = canManage ? OC.servicesHtml(data.services) : "";
+  const repoUrl = OC.lastOverview?.repoUrl?.replace(/\/+$/, "").replace(/\.git$/, "");
+  const commitUrl = /^[a-f0-9]{7,40}$/i.test(selectedSha) && /^https?:\/\//i.test(repoUrl || "")
+    ? `${repoUrl}/commit/${selectedSha}` : row.isPrimary ? data.githubCommitUrl : "";
 
   body.innerHTML = `
     <div class="drawer-detail-heading">
@@ -135,8 +141,8 @@ OC.renderDrawerContent = function renderDrawerContent(row) {
     ${alerts}
     <div class="drawer-tabs" role="tablist">
       <button type="button" class="drawer-tab ${OC.drawerActiveTab === "summary" ? "is-active" : ""}" data-drawer-tab="summary">Resumo</button>
-      <button type="button" class="drawer-tab ${OC.drawerActiveTab === "database" ? "is-active" : ""}" data-drawer-tab="database">Banco</button>
-      <button type="button" class="drawer-tab ${OC.drawerActiveTab === "env" ? "is-active" : ""}" data-drawer-tab="env">Variáveis</button>
+      ${canManage ? `<button type="button" class="drawer-tab ${OC.drawerActiveTab === "database" ? "is-active" : ""}" data-drawer-tab="database">Banco</button>
+      <button type="button" class="drawer-tab ${OC.drawerActiveTab === "env" ? "is-active" : ""}" data-drawer-tab="env">Variáveis</button>` : ""}
       <button type="button" class="drawer-tab ${OC.drawerActiveTab === "logs" ? "is-active" : ""}" data-drawer-tab="logs">Logs</button>
     </div>
     <div class="drawer-tab-panel drawer-detail-summary ${OC.drawerActiveTab === "summary" ? "is-active" : ""}" data-drawer-panel="summary" ${OC.drawerActiveTab === "summary" ? "" : "hidden"}>
@@ -150,13 +156,11 @@ OC.renderDrawerContent = function renderDrawerContent(row) {
         </div>
         ${commitSubject ? `<p class="drawer-commit-subject">${OC.escapeHtml(commitSubject)}</p>` : ""}
         ${row.author ? `<p class="drawer-detail-muted">${OC.escapeHtml(row.author)}</p>` : ""}
-        <div class="drawer-actions">
-          ${linkBtn("frontend", "Frontend")}
-          ${linkBtn("api", "API")}
-          ${linkBtn("health", "Health")}
-          ${data.githubCommitUrl ? `<a class="btn btn-secondary btn-sm" href="${OC.escapeHtml(data.githubCommitUrl)}" target="_blank" rel="noopener">GitHub</a>` : ""}
-        </div>
-        <details class="drawer-detail-disclosure">
+        ${canManage || commitUrl ? `<div class="drawer-actions">
+          ${canManage ? linkBtn("frontend", "Frontend") + linkBtn("api", "API") + linkBtn("health", "Health") : ""}
+          ${commitUrl ? `<a class="btn btn-secondary btn-sm" href="${OC.escapeHtml(commitUrl)}" target="_blank" rel="noopener">GitHub</a>` : ""}
+        </div>` : ""}
+        ${canManage ? `<details class="drawer-detail-disclosure">
           <summary>Versões e sincronização</summary>
           <dl class="drawer-detail-fields">
             <div><dt>SHA implantado</dt><dd><code>${OC.escapeHtml(deployedSha)}</code></dd></div>
@@ -165,9 +169,9 @@ OC.renderDrawerContent = function renderDrawerContent(row) {
             <div><dt>Versão no health check</dt><dd><code>${OC.escapeHtml(runtime.version || "—")}</code></dd></div>
             <div><dt>Última sincronização</dt><dd>${OC.escapeHtml(OC.formatDate(data.lastSyncAt))}</dd></div>
           </dl>
-        </details>
+        </details>` : ""}
       </section>
-      <div class="drawer-detail-columns">
+      <div${canManage ? ' class="drawer-detail-columns"' : ""}>
         <section class="drawer-detail-card">
           <h3>Execução do deploy</h3>
           <dl class="drawer-detail-fields">
@@ -177,13 +181,13 @@ OC.renderDrawerContent = function renderDrawerContent(row) {
             <div><dt>Resultado</dt><dd>${OC.escapeHtml(resultLabel)}</dd></div>
           </dl>
         </section>
-        <section class="drawer-detail-card">
+        ${canManage ? `<section class="drawer-detail-card">
           <h3>Serviços do ambiente</h3>
           ${services || '<p class="drawer-detail-muted">Sem dados de serviços</p>'}
           ${OC.portalNotesHtml?.(data.portalRelease, !envEnabled || busy) || ""}
-        </section>
+        </section>` : ""}
       </div>
-      <section class="drawer-detail-card">
+      ${canManage ? `<section class="drawer-detail-card">
         <h3>Ações do ambiente</h3>
         <div class="drawer-actions">
           <button type="button" class="btn btn-primary btn-sm" id="drawer-btn-redeploy" ${!envEnabled || busy ? "disabled" : ""}>Reimplantar</button>
@@ -201,14 +205,14 @@ OC.renderDrawerContent = function renderDrawerContent(row) {
           </div>
         </details>
       </section>
-      ${OC.supervisorControlsHtml?.(row.environment, data.blueGreen, !envEnabled || busy) || ""}
+      ${OC.supervisorControlsHtml?.(row.environment, data.blueGreen, !envEnabled || busy) || ""}` : ""}
     </div>
-    <div class="drawer-tab-panel ${OC.drawerActiveTab === "database" ? "is-active" : ""}" data-drawer-panel="database" ${OC.drawerActiveTab === "database" ? "" : "hidden"}>
+    ${canManage ? `<div class="drawer-tab-panel ${OC.drawerActiveTab === "database" ? "is-active" : ""}" data-drawer-panel="database" ${OC.drawerActiveTab === "database" ? "" : "hidden"}>
       <div id="drawer-database"><p class="loading-inline">Carregando métricas do banco…</p></div>
     </div>
     <div class="drawer-tab-panel ${OC.drawerActiveTab === "env" ? "is-active" : ""}" data-drawer-panel="env" ${OC.drawerActiveTab === "env" ? "" : "hidden"}>
       <div id="drawer-env"><p class="loading-inline">Carregando variáveis…</p></div>
-    </div>
+    </div>` : ""}
     <div class="drawer-tab-panel ${OC.drawerActiveTab === "logs" ? "is-active" : ""}" data-drawer-panel="logs" ${OC.drawerActiveTab === "logs" ? "" : "hidden"}>
       <div id="drawer-logs"><p class="loading-inline">Carregando logs…</p></div>
     </div>
