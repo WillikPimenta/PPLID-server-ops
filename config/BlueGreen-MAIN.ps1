@@ -4,10 +4,9 @@
  [string]$RunId=''
 )
 $ErrorActionPreference='Stop'
-$ops='C:\PPLID\worktrees\ops-worker-rotation-20261202'
-$expected='0d7b9cb10cc857cc76ff5f1396f62ca7d66c211b'
-$actual=git -C $ops rev-parse HEAD
-if($LASTEXITCODE -ne 0 -or $actual -ne $expected){throw 'Revisao operacional mudou; revisar antes de executar'}
+$ops='C:\PPLID\ops'
+git -C $ops merge-base --is-ancestor 01e673f4367ce90f50679abac4e318162455bc9b HEAD
+if($LASTEXITCODE -ne 0){throw 'Revisao operacional sem a compatibilidade de protocolo exigida pelo MAIN'}
 $env:OPS_MACHINE_CONFIG='C:\PPLID\machine.config.json'
 $env:NODE_OPTIONS='--max-old-space-size=4096'
 $arguments=@('-NoProfile','-ExecutionPolicy','Bypass','-File',"$ops\deploy\bluegreen.ps1",'-Action',$Action,'-Environment','MAIN','-MachineConfig',$env:OPS_MACHINE_CONFIG)

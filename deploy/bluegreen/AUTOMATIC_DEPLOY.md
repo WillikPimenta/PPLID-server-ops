@@ -14,7 +14,7 @@ Implementação desenvolvida em worktrees isoladas, sem acessar MAIN. Não houve
 
 Atualizar operações e aplicação como um pacote compatível. O protocolo de `deploy/bluegreen/worker_protocol.py` deve corresponder ao `automacoes/app/core/worker_drain.py` da aplicação; hashes históricos conhecidos continuam aceitos para a transição conservadora.
 
-Manter a configuração blue-green e a confirmação de propriedade já existentes. Conferir se os wrappers usados no servidor apontam para o caminho e revisão homologados de operações: os wrappers versionados de MAIN possuem uma revisão fixa anterior. Atualizar somente o console não troca o código utilizado por um watcher fixado em outra worktree.
+Manter a configuração blue-green e a confirmação de propriedade já existentes. Conferir se os wrappers usados no servidor apontam para o caminho e revisão homologados de operações: os wrappers versionados de MAIN usam `C:\PPLID\ops` e exigem uma revisão que inclua `01e673f`, com a compatibilidade do protocolo de workers. Se a tarefa do servidor chama uma cópia em `C:\PPLID\config`, atualize essa cópia com o wrapper versionado.
 
 O comando `migrate_preserving_rbac` deve existir na release. Não existe fallback para migration sem proteção. Modelos sem migration, histórico inconsistente e plano reverso impedem o deploy antes da parada.
 
