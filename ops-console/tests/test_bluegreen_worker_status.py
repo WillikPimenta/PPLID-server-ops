@@ -13,11 +13,12 @@ def test_worker_status_redacts_private_configuration(tmp_path, monkeypatch):
     (directory / 'background.json').write_text(json.dumps({
         'sha': 'new', 'phase': 'running', 'supervisorControlFile': 'secret-path'}))
     (directory / 'worker-update.json').write_text(json.dumps({
-        'phase': 'blocked', 'step': 'quiescing', 'snapshot': 'protected-secret',
+        'phase': 'resuming', 'step': 'resuming', 'snapshot': 'protected-secret', 'awaitingResumeConfirmation': True,
         'pendingCommand': {'password': 'private'}, 'toSha': 'new'}))
     result = so.bluegreen_status({'MAIN': {'deployStrategy': 'blueGreen'}}, 'MAIN')
     assert result['background']['sha'] == 'new'
-    assert result['workerUpdate']['phase'] == 'blocked'
+    assert result['workerUpdate']['phase'] == 'resuming'
+    assert result['workerUpdate']['awaitingResumeConfirmation'] is True
     assert 'secret' not in json.dumps(result)
     assert 'password' not in json.dumps(result)
 

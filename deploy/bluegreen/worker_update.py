@@ -9,15 +9,18 @@ from __future__ import annotations
 import base64
 import json
 from pathlib import Path
+import time
 import uuid
 
 from .store import atomic_json, read_json, utc
-from .supervisor_control import RemoteService, _generation, _protect
+from .supervisor_control import ControlError, RemoteService, _generation, _protect
 from .worker_control import controller, verify_stopped, supports_overlap
 
 # These services loop at cooperative cycle boundaries. Unknown/one-shot robots
 # require a reviewed resume policy; replaying their invocation can repeat work.
 RESUMABLE = frozenset(('production', 'prioridades_nh', 'brflow_presence', 'controle_sla'))
+RESUME_CONFIRMATION_SECONDS = 45
+RETRYABLE_RESUME_ERRORS = frozenset(('busy', 'timeout_outcome_unknown', 'unavailable_outcome_unknown'))
 
 
 def summary(value):
@@ -25,7 +28,7 @@ def summary(value):
     return {key: value.get(key) for key in (
         'schemaVersion', 'id', 'phase', 'step', 'fromSha', 'toSha',
         'fromInstanceId', 'targetInstanceId', 'runId', 'updatedAt', 'lastError',
-        'robots', 'resumed', 'checkpointVerified')}
+        'robots', 'resumed', 'checkpointVerified', 'awaitingResumeConfirmation')}
 
 
 def _seal(value):
@@ -59,6 +62,33 @@ class WorkerUpdate:
                                      method, args, kwargs, command_id=command_id)
         finally:
             _generation.reset(token)
+
+    def resume_robot(self, value, generation, mode, config, command, *, wait, deadline=None):
+        if mode == 'controle_sla':
+            service, method, args = 'sla_bridge', 'start_controle_sla', ()
+            kwargs = {'matricula': '', 'senha': '', 'robot_config': config}
+        else:
+            service, method, args = 'robots', 'start', (mode,)
+            kwargs = {'robot_config': config}
+        confirmation_deadline = time.monotonic() + RESUME_CONFIRMATION_SECONDS
+        if deadline is not None:
+            confirmation_deadline = min(deadline, confirmation_deadline)
+        try:
+            while True:
+                try:
+                    return self.call(generation, service, method, *args, command_id=command, **kwargs)
+                except ControlError as error:
+                    if (not wait or error.code not in RETRYABLE_RESUME_ERRORS
+                            or time.monotonic() + 1 >= confirmation_deadline):
+                        raise
+                    # The executor returns its recorded result for the same
+                    # command ID and payload, even if the original reply was lost.
+                    if not value.get('awaitingResumeConfirmation'):
+                        value['awaitingResumeConfirmation'] = True
+                        self.save(value)
+                    time.sleep(1)
+        finally:
+            value.pop('awaitingResumeConfirmation', None)
 
     def checkpoint(self, value, record):
         """Capture admitted services and close admission under the SAME lock."""
@@ -241,14 +271,8 @@ class WorkerUpdate:
                     attempt = value.get('resumeAttempts', {}).get(mode, 0)
                     command = value['id'] + ':resume:' + mode + ':' + str(attempt)
                     value['pendingCommand'] = command
-                    self.save(value)
-                    if mode == 'controle_sla':
-                        result = self.call(target['instanceId'], 'sla_bridge', 'start_controle_sla',
-                                           matricula='', senha='', robot_config=configs[mode],
-                                           command_id=command)
-                    else:
-                        result = self.call(target['instanceId'], 'robots', 'start', mode,
-                                           robot_config=configs[mode], command_id=command)
+                    self.save(value, 'resuming')
+                    result = self.resume_robot(value, target['instanceId'], mode, configs[mode], command, wait=not once)
                     if not isinstance(result, (list, tuple)) or not result or result[0] is not True:
                         # Do not copy executor error payloads into public state;
                         # they may contain configuration or credential details.
@@ -315,7 +339,6 @@ class WorkerUpdate:
         current = self.call(target['instanceId'], 'robots', 'robot_configs')
         if any(current.get(mode) != config for mode, config in configs.items()):
             raise RuntimeError('Robot configuration changed; preserve resume intent')
-        import time
         deadline = time.monotonic() + self.config.timeouts['commandSeconds']
         while True:
             control.recover_finished(old['instanceId'])
@@ -330,12 +353,8 @@ class WorkerUpdate:
                 command = value['id'] + ':transfer:' + mode
                 value['pendingCommand'] = command
                 self.save(value)
-                if mode == 'controle_sla':
-                    result = self.call(target['instanceId'], 'sla_bridge', 'start_controle_sla',
-                                       matricula='', senha='', robot_config=configs[mode], command_id=command)
-                else:
-                    result = self.call(target['instanceId'], 'robots', 'start', mode,
-                                       robot_config=configs[mode], command_id=command)
+                result = self.resume_robot(value, target['instanceId'], mode, configs[mode], command,
+                                           wait=not once, deadline=deadline)
                 if not isinstance(result, (list, tuple)) or not result or result[0] is not True:
                     raise RuntimeError('Service transfer refused; inspect executor: ' + mode)
                 value['resumed'].append(mode)

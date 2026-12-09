@@ -7,6 +7,7 @@ import pytest
 from deploy.bluegreen import worker_protocol as protocol
 from deploy.bluegreen import worker_update as update
 from deploy.bluegreen.store import atomic_json, read_json
+from deploy.bluegreen.supervisor_control import ControlError
 
 
 @pytest.fixture
@@ -260,6 +261,58 @@ def test_resume_rpc_response_lost_reuses_command_id_without_duplicate(rotation):
     assert transaction.rotate('bbbbbbbb')['phase'] == 'complete'
     assert commands[0] == commands[1]
     assert log.count('resume:prioridades_nh') == 1
+
+
+def test_transient_resume_errors_are_confirmed_during_the_same_rotation(rotation, monkeypatch):
+    transaction, _, _, _, log, _ = rotation
+    original = transaction.call
+    commands = []
+    errors = iter(('timeout_outcome_unknown', 'busy', 'unavailable_outcome_unknown'))
+    monkeypatch.setattr(update, 'time', SimpleNamespace(monotonic=lambda: 0, sleep=lambda _: None))
+
+    def delayed(generation, service, method, *args, **kwargs):
+        if method == 'start' and args[0] == 'production':
+            commands.append((generation, kwargs['command_id'], kwargs['robot_config']))
+            result = original(generation, service, method, *args, **kwargs)
+            if len(commands) > 1:
+                assert read_json(transaction.path)['awaitingResumeConfirmation'] is True
+            code = next(errors, None)
+            if code:
+                raise ControlError(code)
+            return result
+        return original(generation, service, method, *args, **kwargs)
+
+    monkeypatch.setattr(transaction, 'call', delayed)
+    assert transaction.rotate('bbbbbbbb')['phase'] == 'complete'
+    assert commands == [commands[0]] * 4
+    assert log.count('resume:production') == 1
+    saved = read_json(transaction.path)
+    assert 'pendingCommand' not in saved
+    assert 'awaitingResumeConfirmation' not in saved
+
+
+@pytest.mark.parametrize('code, attempts', [('timeout_outcome_unknown', 2), ('wrong_generation', 1)])
+def test_resume_confirmation_stays_bounded_and_preserves_pending_command(rotation, monkeypatch, code, attempts):
+    transaction, _, _, _, _, _ = rotation
+    original = transaction.call
+    clock = iter((0, 0, update.RESUME_CONFIRMATION_SECONDS))
+    monkeypatch.setattr(update, 'time', SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None))
+    commands = []
+
+    def failed(generation, service, method, *args, **kwargs):
+        if method == 'start':
+            commands.append(kwargs['command_id'])
+            raise ControlError(code)
+        return original(generation, service, method, *args, **kwargs)
+
+    monkeypatch.setattr(transaction, 'call', failed)
+    with pytest.raises(RuntimeError, match=code):
+        transaction.rotate('bbbbbbbb')
+    saved = read_json(transaction.path)
+    assert saved['phase'] == 'blocked'
+    assert commands == [saved['pendingCommand']] * attempts
+    assert 'resumeAttempts' not in saved
+    assert 'awaitingResumeConfirmation' not in saved
 
 
 def test_resume_acknowledged_but_progress_write_lost_does_not_relaunch(rotation, monkeypatch):

@@ -109,6 +109,18 @@ test('pending panel identifies last completed step instead of pretending it is r
   assert.match(panel, /Deploy pendente/);
 });
 
+test('the published version remains visible while the same worker command is being confirmed', () => {
+  const OC = context();
+  const data = { pipelineStatus: 'promoting', blueGreen: { phase: 'idle', activeSha: 'abcd1234',
+    workerUpdate: { toSha: 'abcd1234', awaitingResumeConfirmation: true } } };
+  const panel = OC.deployNowPanelHtml('MAIN', data, {});
+  assert.match(panel, /Versão publicada/);
+  assert.match(panel, /Aguardando confirmação dos workers/);
+  assert.match(panel, /em andamento/);
+  data.blueGreen.phase = 'starting';
+  assert.doesNotMatch(OC.deployNowPanelHtml('MAIN', data, {}), /Versão publicada/);
+});
+
 test('late log response cannot overwrite a newer deployment', async () => {
   const OC = context();
   OC.lastOverview = { environments: { MAIN: { displayPhase: 'deploy_pending', deployState: { runId: 'one' } } } };

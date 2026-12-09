@@ -438,12 +438,17 @@
     const pipelineStatus = data.pipelineStatus || "building";
     const currentStep = progress?.currentStep;
     const pending = (data.displayPhase || data.phase) === "deploy_pending";
-    const phaseLabel = pending ? "Deploy pendente" : OC.STATUS_META[pipelineStatus]?.label || pipelineStatus;
+    const workerUpdate = data.blueGreen?.workerUpdate;
+    const confirmingWorkers = workerUpdate?.awaitingResumeConfirmation === true;
+    const published = confirmingWorkers && data.blueGreen.phase === "idle" && data.blueGreen.activeSha === workerUpdate.toSha;
+    const phaseLabel = published ? "Versão publicada" : pending ? "Deploy pendente" : OC.STATUS_META[pipelineStatus]?.label || pipelineStatus;
     let stepLabel = OC.fixMojibake(currentStep?.label || currentStep?.id || (pending ? "Aguardando início da próxima etapa" : "Preparando"));
-    if (pending && currentStep && currentStep.status !== "running") {
+    if (confirmingWorkers) {
+      stepLabel = "Aguardando confirmação dos workers";
+    } else if (pending && currentStep && currentStep.status !== "running") {
       stepLabel = `Última etapa: ${stepLabel}. Aguardando publicação`;
     }
-    const stepStatus = currentStep?.status || (pending ? "pending" : "running");
+    const stepStatus = confirmingWorkers ? "running" : currentStep?.status || (pending ? "pending" : "running");
     const activeLog = OC.activeLogKeyForData(data, progress);
     const startedAt = currentStep?.startedAt || data.deployState?.startedAt || data.lastDeployStartedAt;
     const elapsed = startedAt ? OC.formatLiveDuration(startedAt) : "—";
@@ -459,8 +464,8 @@
       const sub = OC.parseDepsSubphase(parsed);
       if (sub) stepLabel = `${stepLabel} — ${sub}`;
     }
-    const promoteNotice =
-      pipelineStatus === "promoting" && data.blueGreen
+    const promoteNotice = confirmingWorkers ? ""
+      : pipelineStatus === "promoting" && data.blueGreen
         ? `<p class="deploy-promote-notice">Acompanhando a preparação da candidata, a troca de tráfego e a verificação de saúde.</p>`
         : pipelineStatus === "promoting"
         ? `<p class="deploy-promote-notice">Reiniciando serviços — frontend/backend podem ficar offline temporariamente durante a publicação.</p>`

@@ -6,6 +6,30 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
+
+from deploy.bluegreen.manager import Manager
+from deploy.bluegreen.store import atomic_json, read_json
+
+
+def test_web_publication_keeps_running_pipeline_visible(tmp_path, monkeypatch):
+    manager = object.__new__(Manager)
+    manager.config = SimpleNamespace(base=tmp_path, root=tmp_path / 'deploy/MAIN', environment='MAIN')
+    monkeypatch.setattr('deploy.bluegreen.manager.subprocess.run', lambda *args, **kwargs: SimpleNamespace(returncode=0))
+    sha = '12345678'
+    path = manager.config.root / 'deploy-state.json'
+    state = {'phase': 'idle', 'active': 'A', 'slots': {
+        'A': {'sha': sha, 'shaFull': sha * 5, 'release': str(tmp_path / 'release')},
+    }}
+    atomic_json(path, {'targetSha': sha, 'attemptRunning': True, 'status': 'validating'})
+    manager.sync_legacy(state)
+    legacy = read_json(path)
+    assert legacy['activeSha'] == sha
+    assert legacy['status'] == 'promoting'
+
+    atomic_json(path, {**legacy, 'attemptRunning': False})
+    manager.sync_legacy(state)
+    assert read_json(path)['status'] == 'idle'
 
 
 def test_concurrent_environment_status_updates_preserve_all_entries(tmp_path):

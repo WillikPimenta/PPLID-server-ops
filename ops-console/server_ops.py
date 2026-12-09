@@ -50,7 +50,8 @@ def bluegreen_status(config: dict[str, Any], env_name: str) -> dict[str, Any] | 
         # configuration, control tokens and absolute paths.
         for filename, field, allowed in (
             ("background.json", "background", ("sha", "instanceId", "phase", "startedAt", "stoppedAt")),
-            ("worker-update.json", "workerUpdate", ("phase", "step", "fromSha", "toSha", "lastError", "updatedAt")),
+            ("worker-update.json", "workerUpdate", ("phase", "step", "fromSha", "toSha", "lastError", "updatedAt",
+                                                    "awaitingResumeConfirmation")),
             ("schema-deploy.json", "schemaDeployment", ("id", "phase", "sha", "createdAt", "lastError", "updatedAt")),
         ):
             journal = path.parent / filename

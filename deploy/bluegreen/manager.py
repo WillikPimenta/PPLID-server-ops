@@ -654,7 +654,11 @@ class Manager:
         slot = state["slots"][active]
         path = self.config.root / "deploy-state.json"
         value = read_json(path) if path.exists() else {}
-        value.update(activeSha=slot["sha"], lastGoodSha=slot["sha"], status="failed" if state["phase"] == "failed" else "idle",
+        status = "failed" if state["phase"] == "failed" else "idle"
+        if (status == "idle" and value.get("attemptRunning") is True
+                and value.get("targetSha") in (slot["sha"], slot["shaFull"])):
+            status = "promoting"
+        value.update(activeSha=slot["sha"], lastGoodSha=slot["sha"], status=status,
                      lastError=state.get("lastError"), lockHolder=None,
                      previousSha=state["slots"].get(state.get("previous"), {}).get("sha"),
                      updatedAt=utc())
