@@ -29,6 +29,23 @@ test('new run discards cached logs from previous deployment', () => {
   assert.equal(OC.mergeRunLogData({ runId: 'one', logs: { 'build.log': { lines: ['old'] } } }, incoming), incoming);
 });
 
+test('environment history keeps the latest successful deployment with its logs', () => {
+  const OC = context();
+  OC.phaseToStatusKey = () => 'success';
+  OC.eventTypeToStatusKey = () => 'success';
+  const finishedAt = '2026-12-09T09:42:00Z';
+  const overview = {
+    environments: { MAIN: { deployedSha: '94b2a66d', lastDeployResult: 'success', lastDeployFinishedAt: finishedAt } },
+    events: [{ environment: 'MAIN', type: 'deploy_success', at: finishedAt,
+      runId: 'new-release', sha: '94b2a66d', result: 'success' }],
+  };
+
+  assert.equal(OC.buildDeploymentRows(overview).length, 1);
+  const [row] = OC.getHistoryForEnv(overview, 'MAIN');
+  assert.equal(row.runId, 'new-release');
+  assert.equal(OC.isHistoryRowActive(row, overview.environments.MAIN), true);
+});
+
 test('raw preparation logs and publication events are visible', () => {
   const OC = context();
   assert.equal(OC.collectParsedLogs({ logs: { 'bluegreen-prepare.log': { parsed: [{ text: 'pip' }] }, 'bluegreen.log': { parsed: [{ text: 'switch' }] } } }).length, 2);

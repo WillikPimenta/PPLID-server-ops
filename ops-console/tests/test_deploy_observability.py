@@ -6,6 +6,40 @@ import deploy_observability as observation
 import server_ops as so
 
 
+def test_history_merges_bluegreen_runs_and_late_recovery(tmp_path):
+    def write_run(run_id, finished_at, *, result='success', trigger='blue-green'):
+        run = tmp_path / 'deploy/MAIN/logs/runs' / run_id
+        run.mkdir(parents=True)
+        summary = {'environment': 'MAIN', 'runId': run_id, 'toSha': 'abcdef01',
+                   'result': result, 'trigger': trigger, 'startedAt': '2026-12-09T09:00:00Z',
+                   'finishedAt': finished_at}
+        (run / 'run-summary.json').write_text(json.dumps(summary), encoding='utf-8-sig')
+        return run
+
+    old_event = {'environment': 'MAIN', 'type': 'deploy_success', 'runId': 'legacy',
+                 'at': '2026-12-01T09:00:00Z'}
+    write_run('published', '2026-12-09T06:10:00-03:00')
+    known = {'environment': 'MAIN', 'type': 'deploy_success', 'runId': 'known',
+             'at': '2026-12-09T09:07:00Z'}
+    write_run('known', known['at'])
+    write_run('build-only', '2026-12-09T09:20:00Z', trigger='blue-green-build')
+    write_run('failed', '2026-12-09T09:05:00Z', result='failed')
+    recovered = write_run('recovered', '2026-12-09T09:06:00Z', result='failed')
+    (recovered / 'steps.json').write_text(json.dumps([
+        {'id': 'schema_migrations', 'status': 'success', 'message': 'complete',
+         'finishedAt': '2026-12-09T09:08:00Z'},
+    ]))
+
+    events = so.merge_deploy_history(tmp_path, ['MAIN', 'HOM'], [old_event, known])
+
+    assert [(event['runId'], event['type']) for event in events] == [
+        ('published', 'deploy_success'), ('recovered', 'deploy_success'),
+        ('known', 'deploy_success'), ('failed', 'deploy_failed'), ('legacy', 'deploy_success'),
+    ]
+    assert events[1]['finishedAt'] == '2026-12-09T09:08:00Z'
+    assert events[1]['durationSeconds'] == 480
+
+
 def journal(tmp_path, phase='observing', run_id='publish-1'):
     folder = tmp_path / 'deploy/MAIN/bluegreen'
     folder.mkdir(parents=True, exist_ok=True)

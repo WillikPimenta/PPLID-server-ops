@@ -18,6 +18,8 @@ import zipfile
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
+from collections.abc import Iterable
+from functools import lru_cache
 from typing import Any
 import deploy_observability as deploy_observation
 
@@ -2080,6 +2082,83 @@ def load_run_summary(base_dir: Path, env_name: str, run_id: str) -> dict[str, An
     path = base_dir / "deploy" / env_name / "logs" / "runs" / run_id / "run-summary.json"
     data = _read_json_file(path)
     return data if isinstance(data, dict) else {}
+
+
+def _history_timestamp(value: Any) -> float:
+    try:
+        return datetime.fromisoformat(value).timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return 0
+
+
+@lru_cache(maxsize=16)
+def _bluegreen_deploy_events(
+    base_dir: Path, env_names: tuple[str, ...], refresh_window: int,
+) -> list[dict[str, Any]]:
+    events = []
+    result_types = {
+        "success": "deploy_success", "failed": "deploy_failed",
+        "timeout": "deploy_failed", "cancelled": "deploy_cancelled",
+    }
+    for env_name in env_names:
+        runs_dir = base_dir / "deploy" / env_name / "logs" / "runs"
+        try:
+            run_dirs = list(runs_dir.iterdir())
+        except OSError:
+            continue
+        for run_dir in run_dirs:
+            summary = _read_json_file(run_dir / "run-summary.json")
+            if not isinstance(summary, dict) or summary.get("trigger") != "blue-green":
+                continue
+            if summary.get("environment") != env_name or summary.get("runId") != run_dir.name:
+                continue
+            sha, result = summary.get("toSha"), summary.get("result")
+            finished = summary.get("finishedAt")
+            if not isinstance(sha, str) or not sha or not isinstance(result, str):
+                continue
+            finished_ts = _history_timestamp(finished)
+            if result not in result_types or not finished_ts:
+                continue
+            message = "Pipeline blue-green"
+            duration = summary.get("durationSec")
+            if result != "success":
+                # Recovery can complete the same publication after the CLI
+                # attempt has already written its failure summary.
+                steps = _read_json_file(run_dir / "steps.json")
+                if isinstance(steps, list):
+                    publication = next((step for step in steps if isinstance(step, dict)
+                                        and step.get("id") == "schema_migrations"
+                                        and step.get("status") == "success"
+                                        and step.get("message") == "complete"), {})
+                    recovered_at = publication.get("finishedAt")
+                    recovered_ts = _history_timestamp(recovered_at)
+                    if recovered_ts > finished_ts:
+                        finished, result = recovered_at, "success"
+                        started_ts = _history_timestamp(summary.get("startedAt"))
+                        duration = recovered_ts - started_ts if started_ts else None
+                if result != "success" and summary.get("lastError"):
+                    message = redact_log_line(str(summary["lastError"]))
+            events.append({
+                "environment": env_name, "runId": run_dir.name, "type": result_types[result],
+                "sha": sha, "previousSha": summary.get("fromSha"), "result": result,
+                "at": finished, "startedAt": summary.get("startedAt"),
+                "finishedAt": finished, "durationSeconds": duration, "message": message,
+                "failedStep": summary.get("failedStep") if result != "success" else None,
+            })
+    return events
+
+
+def merge_deploy_history(
+    base_dir: Path, env_names: Iterable[str], legacy_events: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Include completed blue-green runs alongside the legacy event stream."""
+    events = [event for event in legacy_events if isinstance(event, dict)]
+    existing = {(event.get("environment"), event.get("runId"), event.get("type")) for event in events}
+    # Several overview clients can share the same filesystem scan.
+    refresh_window = int(time.monotonic() // 15)
+    events.extend(dict(event) for event in _bluegreen_deploy_events(base_dir, tuple(env_names), refresh_window)
+                  if (event["environment"], event["runId"], event["type"]) not in existing)
+    return sorted(events, key=lambda event: _history_timestamp(event.get("at")), reverse=True)
 
 
 def find_run_id_by_sha(base_dir: Path, env_name: str, sha: str) -> str | None:

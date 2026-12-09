@@ -290,13 +290,13 @@
     return OC.ENV_ORDER.filter((name) => environments[name]).map((name) => envRow(name, environments[name]));
   };
 
-  OC.buildHistoryEvents = function buildHistoryEvents(overview, envRows) {
+  OC.buildHistoryEvents = function buildHistoryEvents(overview, envRows, { includeLatestSuccess = false } = {}) {
     const environments = overview?.environments || {};
     const events = overview?.events || [];
     return events
       .filter((evt) => isDefaultEvent(evt.type))
       .map((evt) => eventRow(evt, environments))
-      .filter((row) => !isDuplicateEvent(row, envRows, events))
+      .filter((row) => (includeLatestSuccess && row.eventType === "deploy_success") || !isDuplicateEvent(row, envRows, events))
       .sort((a, b) => (b.sortAt || 0) - (a.sortAt || 0));
   };
 
@@ -316,7 +316,8 @@
 
   OC.getHistoryForEnv = function getHistoryForEnv(overview, envName) {
     const envRows = OC.buildEnvRows(overview);
-    return OC.buildHistoryEvents(overview, envRows).filter((row) => row.environment === envName);
+    return OC.buildHistoryEvents(overview, envRows, { includeLatestSuccess: true })
+      .filter((row) => row.environment === envName);
   };
 
   OC.isDeployTracked = function isDeployTracked(data) {

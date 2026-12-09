@@ -1176,6 +1176,7 @@ def build_overview(config: dict[str, Any], *, lite: bool = False) -> dict[str, A
             "gitWorktree": git_worktree,
         }
 
+    status["events"] = server_ops.merge_deploy_history(base_dir, environments, status.get("events") or [])
     normalize_overview_text(status, environments)
 
     duration_ms = int((time.perf_counter() - t0) * 1000)

@@ -544,10 +544,13 @@
   OC.patchHistoryDrawerRows = function patchHistoryDrawerRows(envName, rows, overview) {
     const list = document.querySelector(".drawer-history-list");
     if (!list) return false;
+    const articles = Array.from(list.querySelectorAll("[data-row-id]"));
+    if (articles.length !== rows.length || articles.some((article, index) => article.dataset.rowId !== rows[index].id)) {
+      return false;
+    }
 
-    rows.forEach((row) => {
-      const article = list.querySelector(`[data-row-id="${row.id}"]`);
-      if (!article) return;
+    rows.forEach((row, index) => {
+      const article = articles[index];
       const badgeHost = article.querySelector(".history-row-top");
       if (badgeHost) {
         const data = overview?.environments?.[envName] || row.envData || {};
@@ -575,17 +578,15 @@
     if (!body) return;
 
     const data = overview?.environments?.[envName] || {};
+    const orderedRows = [...rows.filter((row) => row.isRunning), ...rows.filter((row) => !row.isRunning)];
     const listEl = body.querySelector(".drawer-history-list");
     if (listEl && (OC.isAnyLogScrollLocked?.("history:") || OC.deployLogScrollState?.["history:list"]?.userLocked)) {
-      if (OC.patchHistoryDrawerRows(envName, rows, overview)) return;
+      if (OC.patchHistoryDrawerRows(envName, orderedRows, overview)) return;
     }
 
     OC.captureLogScrollState?.(body, "history:body");
     OC.captureLogScrollState?.(listEl, "history:list");
 
-    const runningRows = rows.filter((r) => r.isRunning);
-    const otherRows = rows.filter((r) => !r.isRunning);
-    const orderedRows = [...runningRows, ...otherRows];
 
     const listHtml = orderedRows.length
       ? orderedRows.map((row) => OC.drawerHistoryRowHtml(row, data)).join("")
