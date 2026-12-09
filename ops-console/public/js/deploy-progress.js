@@ -59,8 +59,8 @@
     {
       id: "publish",
       label: "Publicacao",
-      stepIds: ["restart_services", "health_check", "publish_done", "bluegreen_publication", "supervisor_update"],
-      logFiles: ["promote.log", "bluegreen.log"],
+        stepIds: ["restart_services", "health_check", "publish_done", "bluegreen_publication", "supervisor_update", "portal_release"],
+        logFiles: ["promote.log", "bluegreen.log", "portal-release.log"],
       unfiltered: true,
     },
     { id: "bluegreen-prepare", label: "Saída completa da preparação", stepIds: ["git_fetch", "deps_backend", "build_backend", "build_frontend", "validate"], logFile: "bluegreen-prepare.log", unfiltered: true },

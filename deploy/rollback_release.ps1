@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)]
     [ValidateSet("MAIN", "DEV", "HOM")]
     [string]$Environment,
@@ -163,6 +163,9 @@ if (Test-Path $deployLib) {
 Log "Rollback concluido (activeSha=$rolledBackSha, healthOk=$healthOk)."
 
 if ($healthOk) {
+    . (Join-Path $PSScriptRoot 'lib\portal_release.ps1')
+    $notesPublished = Invoke-PplidPortalReleaseNotes -Environment $Environment -ExpectedSha $rolledBackSha -RunId $RunId
+    if (-not $notesPublished) { Log 'deploy concluído, notas pendentes' }
     . (Join-Path $PSScriptRoot "lib\sync_workspace_repo.ps1")
     Sync-PplidWorkspaceRepo -Environment $Environment -TargetSha $rolledBackSha
     Set-DeployState -Environment $Environment -Updates @{

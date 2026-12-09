@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)]
     [ValidateSet("MAIN", "DEV", "HOM")]
     [string]$Environment,
@@ -279,5 +279,8 @@ try {
 }
 
 Start-DeployStep -Environment $Environment -RunId $RunId -StepId "publish_done"
+. (Join-Path $PSScriptRoot 'lib\portal_release.ps1')
+$notesPublished = Invoke-PplidPortalReleaseNotes -Environment $Environment -ExpectedSha $TargetSha -RunId $RunId
+if (-not $notesPublished) { LogWarn 'deploy concluído, notas pendentes' }
 LogOk "Promote OK."
 Complete-DeployStep -Environment $Environment -RunId $RunId -StepId "publish_done" -Status "success"

@@ -160,7 +160,7 @@ def pipeline(config, manager, sha, run_id, *, build_only=False):
 
 def main():
     parser = argparse.ArgumentParser(description="Opt-in blue-green operations; never installs services")
-    parser.add_argument("action", choices=("build", "prepare", "activate", "pipeline", "promote", "rollback", "recover", "status", "cancel", "shutdown", "workers-start", "workers-stop", "workers-update", "workers-reconcile", "supervisor-action"))
+    parser.add_argument("action", choices=("build", "prepare", "activate", "pipeline", "promote", "rollback", "recover", "status", "cancel", "shutdown", "workers-start", "workers-stop", "workers-update", "workers-reconcile", "supervisor-action", "notes-retry"))
     parser.add_argument("--machine-config", type=Path, default=os.environ.get("OPS_MACHINE_CONFIG"))
     parser.add_argument("--environment", choices=("MAIN", "DEV", "HOM"), required=True)
     parser.add_argument("--sha", default="")
@@ -210,6 +210,11 @@ def main():
                     result = manager.prepare(args.sha)
                 elif args.action == "activate":
                     result = manager.activate()
+                elif args.action == 'notes-retry':
+                    result = manager.publish_portal_notes(strict=True)
+                    receipt = read_json(config.root / 'portal-release.json')
+                    if receipt.get('phase') != 'published':
+                        raise RuntimeError('deploy concluído, notas pendentes')
                 elif args.action == "promote":
                     result = manager.promote(args.sha, args.run_id)
                 elif args.action == "pipeline":

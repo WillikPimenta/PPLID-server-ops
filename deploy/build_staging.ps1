@@ -11,6 +11,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'lib\portal_manifest.ps1')
 . (Join-Path $PSScriptRoot 'lib\bluegreen.ps1')
 if (Test-PplidBlueGreen -Environment $Environment) {
     $runtimePath = Join-Path (Get-PplidBaseDir) "deploy\$Environment\bluegreen\state.json"
@@ -253,6 +254,7 @@ if (Test-Path $metaFile) {
         }
         $skipBuild = ($storedFp -and $fingerprint -eq $storedFp)
         if ($skipBuild) {
+            Test-PplidPortalManifest -ReleaseDir $releaseDir -ShaFull $TargetShaFull
             if ($backendChanged) {
                 LogInfo "Release $TargetSha ja construida; promote-only (backend mudou vs ativo, artifact OK)."
             } else {
@@ -530,6 +532,8 @@ try {
         LogOk "frontend_skip: dist reutilizado (deps inalteradas)."
     } else {
         LogInfo "Executando build do frontend (npm)..."
+        $previousAppVersion = $env:VITE_APP_VERSION
+        $env:VITE_APP_VERSION = $TargetSha
         Push-Location $frontendDir
         try {
             if (Test-Path "package-lock.json") {
@@ -540,12 +544,14 @@ try {
             Invoke-NpmCommand -NpmArgs @("run", "build:deploy") -FailureMessage "npm run build:deploy falhou."
         } finally {
             Pop-Location
+            $env:VITE_APP_VERSION = $previousAppVersion
         }
     }
 
     if (-not (Test-Path $dist)) {
         throw "dist/ nao encontrado apos build."
     }
+    Test-PplidPortalManifest -ReleaseDir $releaseDir -ShaFull $TargetShaFull
     LogOk "Build do frontend concluido"
     Complete-DeployStep -Environment $Environment -RunId $RunId -StepId "build_frontend" -Status "success"
 } catch {

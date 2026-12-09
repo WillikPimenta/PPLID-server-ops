@@ -353,6 +353,8 @@ class Manager:
         processes.assert_free(self.config.frontend_port, self.config.bind)
         try:
             self.reload(state, "A")
+            self.observe(state, state['slots']['A'])
+            self.healthy(state['slots']['A'], public=True)
             state["candidate"] = None
             state["lastGoodSha"] = state["slots"]["A"]["sha"]
             self.save(state, "idle")
@@ -363,7 +365,7 @@ class Manager:
             state["lastError"] = str(error)
             self.save(state, "recovery-required")
             raise
-        return state
+        return self.publish_portal_notes(state)
 
     def promote(self, sha, run_id=""):
         state = self.read()
@@ -374,7 +376,7 @@ class Manager:
             if previous.get('phase') != 'complete':
                 if previous['sha'] != sha:
                     raise RuntimeError('Recover schema deployment before selecting another release')
-                return schema.resume(state, previous)
+                return self.publish_portal_notes(schema.resume(state, previous))
         if state["phase"] not in ("idle", "failed") or state.get("intent") or not state.get("active"):
             raise RuntimeError("Recover or complete initial activation before promoting")
         # Refuse before inspecting/mutating slots or beginning worker recovery.
@@ -382,11 +384,11 @@ class Manager:
         self.contract(self.config.release(sha), sha)
         plan, runtime = schema.discover(sha, run_id or 'promote-' + sha)
         if plan['migrations']:
-            return schema.execute(state, sha, run_id, plan, runtime)
+            return self.publish_portal_notes(schema.execute(state, sha, run_id, plan, runtime))
         active_slot = state['slots'][state['active']]
         if active_slot['sha'] == sha:
             self.healthy(active_slot, public=True)
-            return self.update_workers(state, sha, run_id)
+            return self.publish_portal_notes(self.update_workers(state, sha, run_id))
         update_path = self.config.directory / 'worker-update.json'
         if update_path.exists() and read_json(update_path).get('phase') != 'complete':
             pending = read_json(update_path)
@@ -431,7 +433,39 @@ class Manager:
             raise
         # Background failures are a separate durable transaction. Rolling web
         # traffic back here could leave new jobs paired with an old generation.
-        return self.update_workers(state, sha, run_id)
+        return self.publish_portal_notes(self.update_workers(state, sha, run_id))
+
+    def publish_portal_notes(self, state=None, *, strict=False):
+        """Independent post-deploy effect; never route its failures to web rollback."""
+        from deploy.portal_release import publish, PENDING
+        state = self.read() if state is None else state
+        def verify():
+            if (state.get('phase') != 'idle' or state.get('intent') or state.get('maintenance')
+                    or state.get('backgroundUpdateError') or not state.get('active')):
+                raise RuntimeError('Notes require a completed active deployment')
+            for filename in ('schema-deploy.json', 'worker-update.json'):
+                path = self.config.directory / filename
+                if path.exists() and read_json(path).get('phase') != 'complete':
+                    raise RuntimeError('Notes require completed schema and worker deployment')
+            self.healthy(state['slots'][state['active']], public=True)
+        if strict:
+            verify()
+        slot = state['slots'][state['active']]
+        try:
+            state['portalRelease'] = publish(Path(slot['release']), self.config.environment,
+                self.config.root, slot['shaFull'], state.get('runId', ''),
+                verify=verify)
+            from .progress import step
+            status = state['portalRelease']
+            step(self.config, state.get('runId'), 'portal_release',
+                 'success' if status['phase'] == 'published' else 'warning', status['message'])
+            self.save(state)
+        except Exception:
+            # Disk/log failures also cannot undo an already completed deployment.
+            print(PENDING)
+            if strict:
+                raise
+        return state
 
     def update_workers(self, state, sha, run_id=''):
         from .worker_update import WorkerUpdate, summary
@@ -512,6 +546,8 @@ class Manager:
         old = state["active"]
         try:
             self.reload(state, previous)
+            self.observe(state, slot)
+            self.healthy(slot, public=True)
             state["previous"] = old
             state["lastGoodSha"] = slot["sha"]
             state["candidate"] = None
@@ -520,7 +556,7 @@ class Manager:
         except Exception as error:
             self.abort_transition(state, old, error)
             raise
-        return state
+        return self.publish_portal_notes(state)
 
     def recover(self):
         state = self.read()
@@ -529,7 +565,7 @@ class Manager:
         if schema.path.exists():
             transaction = read_json(schema.path)
             if transaction.get('phase') != 'complete':
-                return schema.resume(state, transaction)
+                return self.publish_portal_notes(schema.resume(state, transaction))
         update_path = self.config.directory / 'worker-update.json'
         if update_path.exists() and state.get('phase') in ('idle', 'failed') and not state.get('intent'):
             update = read_json(update_path)
@@ -607,7 +643,7 @@ class Manager:
                 current_sha = state['slots'].get(state.get('active'), {}).get('sha')
                 if current_sha != update.get('toSha'):
                     raise RuntimeError('Recovered web version differs from unfinished worker update; preserve generations and diagnose compatibility')
-                return self.update_workers(state, current_sha, update.get('runId', ''))
+                return self.publish_portal_notes(self.update_workers(state, current_sha, update.get('runId', '')))
         return state
 
     def sync_legacy(self, state):

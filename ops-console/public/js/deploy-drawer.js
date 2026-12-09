@@ -277,6 +277,7 @@
     body.innerHTML = `
       <div class="deploy-drawer-summary">
         ${blueGreenMeta}
+        ${OC.portalNotesHtml?.(data.portalRelease, data.enabled === false || data.displayPhase === 'deploying') || ''}
         ${blueGreen?.background ? `<p>Supervisor registrado: <code>${OC.escapeHtml(blueGreen.background.sha || "—")}</code> · ${OC.escapeHtml(blueGreen.background.phase || "desconhecido")}</p>` : ""}
         ${blueGreen?.workerUpdate ? `<p>Atualização dos workers: <strong>${OC.escapeHtml(blueGreen.workerUpdate.phase || "—")}</strong> · ${OC.escapeHtml(blueGreen.workerUpdate.step || "—")}${blueGreen.workerUpdate.lastError ? ` · ${OC.escapeHtml(blueGreen.workerUpdate.lastError)}` : ""}</p>` : ""}
         ${OC.workerDrainHtml(blueGreen?.workerDrain)}
@@ -334,6 +335,7 @@
 
     OC.bindTimelineLogScroll(body, "drawer:");
     OC.bindSupervisorControls?.(body, envName);
+    OC.bindPortalNotes?.(body, envName);
   };
 
   OC.mergeRunLogData = function mergeRunLogData(prev, incoming) {
