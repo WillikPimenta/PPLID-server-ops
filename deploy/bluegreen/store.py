@@ -29,14 +29,16 @@ def atomic_json(path: Path, value: dict) -> None:
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        for attempt in range(10):
+        deadline = time.monotonic() + 3
+        while True:
             try:
                 os.replace(temporary, path)
                 return
-            except PermissionError:
-                if attempt == 9:
+            except PermissionError as error:
+                # Windows readers can briefly prevent an atomic replacement.
+                if getattr(error, "winerror", None) not in (5, 32, 33) or time.monotonic() >= deadline:
                     raise
-                time.sleep(.03)
+                time.sleep(.1)
     finally:
         temporary.unlink(missing_ok=True)
 
