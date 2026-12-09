@@ -10,12 +10,12 @@
     automations: ["/js/automations-config.js?v=20260910b", "/js/automations.js?v=20260910b"],
     host: ["/js/ops-perf.js", "/js/host.js"],
     monitoring: ["/js/ops-perf.js", "/js/monitoring.js?v=20261123-monitoring-sidebar", "/js/availability-detail.js?v=20261118-deploy-incidents", "/js/availability-export.js?v=20261119-event-logs", "/js/monitor-drawer.js", "/js/congestion-fixtures.js?v=20261119-history", "/js/congestion.js?v=20261123-congestion-perf"],
-    deployDetails: ["/js/deploy-progress.js?v=20261201-live-deploy", "/js/deploy-drawer.js?v=20261201-live-deploy", "/js/filters.js", "/js/drawer.js?v=20261118-overview"],
+    deployDetails: ["/js/deploy-progress.js?v=20261209-drawer-details", "/js/deploy-drawer.js?v=20261201-live-deploy", "/js/filters.js", "/js/drawer.js?v=20261209-drawer-details"],
     deployProgress: [
-      "/js/deploy-progress.js?v=20261201-live-deploy",
+      "/js/deploy-progress.js?v=20261209-drawer-details",
       "/js/deploy-drawer.js?v=20261201-live-deploy",
       "/js/filters.js",
-      "/js/drawer.js?v=20261118-overview",
+      "/js/drawer.js?v=20261209-drawer-details",
     ],
   };
 

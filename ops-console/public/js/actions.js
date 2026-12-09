@@ -116,17 +116,34 @@
     if (!blueGreen) return "";
     let last = OC.supervisorActionResults[env];
     try { last = last || JSON.parse(window.sessionStorage.getItem('pplid-supervisor-result:' + env) || 'null'); } catch { /* storage unavailable */ }
-    return `<div class="drawer-service-actions"><span class="drawer-actions-label">Supervisor:</span>
-      ${[['start', 'Ligar supervisor'], ['restart', 'Reiniciar supervisor'], ['cancel-all', 'Cancelar todos os trabalhos']].map(([op, label]) =>
-        `<button type="button" class="btn ${op === 'cancel-all' ? 'btn-danger' : 'btn-secondary'} btn-sm" data-supervisor-operation="${op}" ${disabled ? 'disabled' : ''}>${label}</button>`).join('')}
-      <p class="drawer-hint">Somente workers de ${OC.escapeHtml(env)}. Sem build ou troca do portal. Cancelar fecha a admissão e pode deixar gravações parciais.</p>
-      <label>Versão instalada: <input data-supervisor-sha placeholder="SHA da release" maxlength="40" ${disabled ? 'disabled' : ''}></label>
-      <label><input type="checkbox" data-supervisor-interrupt ${disabled ? 'disabled' : ''}> Autorizar interrupção após 600 s de drenagem</label>
-      <button type="button" class="btn btn-secondary btn-sm" data-supervisor-operation="update" ${disabled ? 'disabled' : ''}>Atualizar supervisor</button>
-      ${last ? `<p class="drawer-hint" role="status">Última solicitação neste navegador: ${OC.escapeHtml(OC.supervisorResultText(last))}</p>` : ''}
-      <details data-orphan-section><summary>Registros de execução órfãos</summary>
-      <button type="button" class="btn btn-secondary btn-sm" data-orphan-refresh ${disabled ? 'disabled' : ''}>Consultar registros</button>
-      <div data-orphan-list role="status">Consulta sob demanda. Nenhum registro foi alterado.</div></details></div>`;
+    const background = blueGreen.background || {};
+    const phase = {running: 'Em execução', stopped: 'Parado', draining: 'Em drenagem', starting: 'Iniciando'}[background.phase];
+    return `<section class="drawer-detail-card">
+      <div class="drawer-section-heading">
+        <h3>Supervisor</h3>
+        ${phase ? `<span class="drawer-detail-muted">${phase}${background.sha ? ` · <code>${OC.escapeHtml(background.sha)}</code>` : ''}</span>` : ''}
+      </div>
+      <p class="drawer-detail-muted">Somente workers de ${OC.escapeHtml(env)}. Cancelar fecha a admissão e pode deixar gravações parciais.</p>
+      <div class="drawer-actions">
+        <button type="button" class="btn btn-secondary btn-sm" data-supervisor-operation="start" ${disabled ? 'disabled' : ''}>Ligar supervisor</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-supervisor-operation="restart" ${disabled ? 'disabled' : ''}>Reiniciar supervisor</button>
+        <button type="button" class="btn btn-outline-danger btn-sm" data-supervisor-operation="cancel-all" ${disabled ? 'disabled' : ''}>Cancelar todos os trabalhos</button>
+      </div>
+      ${last ? `<p class="drawer-detail-muted" role="status">Última solicitação neste navegador: ${OC.escapeHtml(OC.supervisorResultText(last))}</p>` : ''}
+      <details class="drawer-detail-disclosure">
+        <summary>Atualizar supervisor</summary>
+        <div class="drawer-supervisor-form">
+          <label>Versão instalada <input class="env-input" data-supervisor-sha placeholder="SHA da release" maxlength="40" spellcheck="false" ${disabled ? 'disabled' : ''}></label>
+          <label class="drawer-supervisor-check"><input type="checkbox" data-supervisor-interrupt ${disabled ? 'disabled' : ''}> Autorizar interrupção após 600 s de drenagem</label>
+          <button type="button" class="btn btn-secondary btn-sm" data-supervisor-operation="update" ${disabled ? 'disabled' : ''}>Atualizar supervisor</button>
+        </div>
+      </details>
+      <details class="drawer-detail-disclosure" data-orphan-section>
+        <summary>Registros de execução órfãos</summary>
+        <button type="button" class="btn btn-secondary btn-sm" data-orphan-refresh ${disabled ? 'disabled' : ''}>Consultar registros</button>
+        <div class="drawer-detail-muted" data-orphan-list role="status"></div>
+      </details>
+    </section>`;
   };
   OC.runSupervisorAction = async function (env, operation, parameters = {}) {
     if (operation === 'update' && !/^[0-9a-f]{7,40}$/.test(parameters.sha || '')) throw new Error('Informe o SHA de uma release já instalada.');
@@ -183,7 +200,7 @@
 
   OC.portalNotesHtml = function (receipt, disabled) {
     if (!receipt) return '';
-    return `<div role="status"><p>${OC.escapeHtml(receipt.message || '')}${receipt.version ? ` · ${OC.escapeHtml(receipt.version)}` : ''}</p>
+    return `<div class="drawer-notes" role="status"><p>${OC.escapeHtml(receipt.message || '')}${receipt.version ? ` · <code>${OC.escapeHtml(receipt.version)}</code>` : ''}</p>
       ${receipt.phase === 'pending' ? `<button type="button" class="btn btn-secondary btn-sm" data-notes-retry ${disabled ? 'disabled' : ''}>Tentar publicar notas novamente</button>` : ''}</div>`;
   };
   OC.bindPortalNotes = function (root, env) {

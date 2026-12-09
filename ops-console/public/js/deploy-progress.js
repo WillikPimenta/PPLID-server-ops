@@ -312,7 +312,9 @@
   };
 
   OC.setDrawerWide = function setDrawerWide(wide) {
-    document.getElementById("deployment-drawer")?.classList.toggle("drawer--wide", !!wide);
+    const drawer = document.getElementById("deployment-drawer");
+    drawer?.classList.toggle("drawer--wide", !!wide);
+    drawer?.classList.toggle("drawer--detail", OC.drawerMode === "detail");
   };
 
   function deployGroupStatus(steps, stepIds) {

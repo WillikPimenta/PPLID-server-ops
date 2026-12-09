@@ -69,8 +69,9 @@ OC.renderDrawerContent = function renderDrawerContent(row) {
   const runtime = data.runtime || {};
   const cc = data.currentCommit || {};
   const dc = data.deployCommit || {};
-  const commitSubject = OC.resolveCommitSubject ? OC.resolveCommitSubject(data) : dc.subject || cc.subject || data.gitCommitSubject || "";
-  const deployedSha = OC.resolveCommitSha ? OC.resolveCommitSha(data) : data.deployedSha || data.deployCommit?.sha || data.activeSha || "—";
+  const commitSubject = row.subject || dc.subject || cc.subject || data.gitCommitSubject || "";
+  const deployedSha = OC.resolveDeployedSha(data);
+  const selectedSha = row.sha || "—";
   const repoSha = data.repoSha || data.currentCommit?.sha || data.gitSha || "—";
   const links = data.links || {};
   const envEnabled = data.enabled !== false;
@@ -88,15 +89,16 @@ OC.renderDrawerContent = function renderDrawerContent(row) {
   const runKindLabel = isCurrentDeploy
     ? "Deploy em andamento"
     : isActiveRun
-      ? "Versao ativa no ambiente"
-      : "Deploy historico";
+      ? "Versão ativa no ambiente"
+      : row.isPrimary ? "Ambiente" : "Deploy histórico";
 
   let alerts = "";
   if (!envEnabled) {
     alerts += `<div class="alert alert-warn">Ambiente desativado — watch, deploy e probes pausados. Use Ativar para voltar a operar.</div>`;
   }
   const lastDeploy = data.lastDeploy || {};
-  const alertMsg = lastDeploy.message || data.lastDeployMessage;
+  const alertMsg = row.isPrimary ? lastDeploy.message || data.lastDeployMessage
+    : row.result === "failed" || row.result === "timeout" ? row.message : "";
   if (data.deployPending || (data.shaInSync === false && repoSha !== "—" && deployedSha !== "—")) {
     alerts += `<div class="alert alert-drift">Deploy pendente: disco <code>${OC.escapeHtml(repoSha)}</code> ≠ implantado <code>${OC.escapeHtml(deployedSha)}</code></div>`;
   }
@@ -116,11 +118,19 @@ OC.renderDrawerContent = function renderDrawerContent(row) {
     if (!url) return "";
     const cls = linksDisabled ? "btn btn-secondary btn-sm disabled" : "btn btn-secondary btn-sm";
     const href = linksDisabled ? "#" : url;
-    return `<a class="${cls}" href="${href}" target="_blank" rel="noopener">${label}</a>`;
+    return `<a class="${cls}" href="${OC.escapeHtml(href)}" target="_blank" rel="noopener">${label}</a>`;
   };
+  const runResult = row.result || (row.isPrimary ? lastDeploy.result || data.lastDeployResult : null);
+  const resultLabel = OC.STATUS_META[runResult]?.label || (runResult === "timeout" ? "Tempo limite excedido" : runResult) || "—";
+  const duration = row.isRunning ? OC.formatLiveDuration(row.startedAt)
+    : OC.formatDuration(row.durationSeconds == null ? null : Math.round(row.durationSeconds));
+  const services = OC.servicesHtml(data.services);
 
   body.innerHTML = `
-    <div class="drawer-meta">${OC.statusBadgeHtml(row.statusKey)} <span class="drawer-run-kind">${OC.escapeHtml(runKindLabel)}</span></div>
+    <div class="drawer-detail-heading">
+      <div><code>${OC.escapeHtml(row.branch || "—")}</code><span>${OC.escapeHtml(runKindLabel)}</span></div>
+      ${OC.statusBadgeHtml(row.statusKey)}
+    </div>
     ${isCurrentDeploy ? `<div class="drawer-live-banner"><p>Deploy em andamento neste ambiente.</p><button type="button" class="btn btn-primary btn-sm" data-open-deploy-drawer="${OC.escapeHtml(row.environment)}">Ver deploy ao vivo</button></div>` : ""}
     ${alerts}
     <div class="drawer-tabs" role="tablist">
@@ -129,45 +139,69 @@ OC.renderDrawerContent = function renderDrawerContent(row) {
       <button type="button" class="drawer-tab ${OC.drawerActiveTab === "env" ? "is-active" : ""}" data-drawer-tab="env">Variáveis</button>
       <button type="button" class="drawer-tab ${OC.drawerActiveTab === "logs" ? "is-active" : ""}" data-drawer-tab="logs">Logs</button>
     </div>
-    <div class="drawer-tab-panel ${OC.drawerActiveTab === "summary" ? "is-active" : ""}" data-drawer-panel="summary">
-      <dl class="drawer-dl">
-        <dt>Ambiente</dt><dd>${OC.escapeHtml(row.environment)}</dd>
-        <dt>Branch</dt><dd><code>${OC.escapeHtml(row.branch)}</code></dd>
-        <dt>Status</dt><dd>${OC.escapeHtml(OC.STATUS_META[row.statusKey]?.label || row.statusKey)}</dd>
-        <dt>SHA implantado</dt><dd><code>${OC.escapeHtml(deployedSha)}</code></dd>
-        <dt>Última versão estável</dt><dd><code>${OC.escapeHtml(lastGood)}</code></dd>
-        <dt>SHA no disco</dt><dd><code>${OC.escapeHtml(repoSha)}</code></dd>
-        <dt>Health version</dt><dd><code>${OC.escapeHtml(runtime.version || "—")}</code></dd>
-        <dt>Mensagem</dt><dd class="drawer-multiline">${OC.escapeHtml(commitSubject || "Não informado")}</dd>
-        <dt>Autor</dt><dd>${OC.escapeHtml(row.author || "Não informado")}</dd>
-        <dt>Último sync</dt><dd>${OC.formatDate(data.lastSyncAt)}</dd>
-        <dt>Deploy iniciado</dt><dd>${OC.formatDate(data.lastDeployStartedAt)}</dd>
-        <dt>Deploy finalizado</dt><dd>${data.lastDeployFinishedAt ? OC.formatDate(data.lastDeployFinishedAt) : "Ainda não finalizado"}</dd>
-        <dt>Duração</dt><dd>${row.isRunning ? OC.formatLiveDuration(data.lastDeployStartedAt) : OC.formatDuration(data.lastDeployDurationSeconds)}</dd>
-        <dt>Resultado</dt><dd>${OC.plain(lastDeploy.result || data.lastDeployResult, "Aguardando atualização")}</dd>
-        <dt>DB (runtime)</dt><dd>${OC.plain(runtime.database, "—")}</dd>
-      </dl>
-      ${OC.servicesHtml(data.services)}
-      ${OC.portalNotesHtml?.(data.portalRelease, !envEnabled || busy) || ''}
-      ${OC.supervisorControlsHtml?.(row.environment, data.blueGreen, !envEnabled || busy) || ''}
-      <p class="drawer-hint">Rollback reverte código; migrações de schema podem exigir ação manual.</p>
-      <div class="drawer-actions">
-        ${data.githubCommitUrl ? `<a class="btn btn-secondary btn-sm" href="${data.githubCommitUrl}" target="_blank" rel="noopener">GitHub</a>` : ""}
-        ${linkBtn("frontend", "Frontend")}
-        ${linkBtn("api", "API")}
-        ${linkBtn("health", "Health")}
-        <button type="button" class="btn btn-danger btn-sm" id="drawer-btn-rollback" ${!canRollback || busy ? "disabled" : ""}>Rollback</button>
-        <button type="button" class="btn btn-primary btn-sm" id="drawer-btn-redeploy" ${!envEnabled || busy ? "disabled" : ""}>Re-deploy</button>
-        <button type="button" class="${envEnabled ? "btn btn-outline-danger btn-sm" : "btn btn-primary btn-sm"}" id="drawer-btn-toggle-env" ${busy ? "disabled" : ""}>${envEnabled ? "Desativar" : "Ativar"}</button>
-        <button type="button" class="btn btn-secondary btn-sm" data-copy-sha="${OC.escapeHtml(row.sha)}">Copiar SHA</button>
+    <div class="drawer-tab-panel drawer-detail-summary ${OC.drawerActiveTab === "summary" ? "is-active" : ""}" data-drawer-panel="summary" ${OC.drawerActiveTab === "summary" ? "" : "hidden"}>
+      <section class="drawer-detail-card drawer-release-card">
+        <div class="drawer-release-heading">
+          <div>
+            <h3>${row.isPrimary && !isCurrentDeploy ? "Versão implantada" : "Versão do deploy"}</h3>
+            <code class="drawer-release-sha">${OC.escapeHtml(selectedSha)}</code>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-copy-sha="${OC.escapeHtml(selectedSha)}" ${selectedSha === "—" ? "disabled" : ""}>Copiar SHA</button>
+        </div>
+        ${commitSubject ? `<p class="drawer-commit-subject">${OC.escapeHtml(commitSubject)}</p>` : ""}
+        ${row.author ? `<p class="drawer-detail-muted">${OC.escapeHtml(row.author)}</p>` : ""}
+        <div class="drawer-actions">
+          ${linkBtn("frontend", "Frontend")}
+          ${linkBtn("api", "API")}
+          ${linkBtn("health", "Health")}
+          ${data.githubCommitUrl ? `<a class="btn btn-secondary btn-sm" href="${OC.escapeHtml(data.githubCommitUrl)}" target="_blank" rel="noopener">GitHub</a>` : ""}
+        </div>
+        <details class="drawer-detail-disclosure">
+          <summary>Versões e sincronização</summary>
+          <dl class="drawer-detail-fields">
+            <div><dt>SHA implantado</dt><dd><code>${OC.escapeHtml(deployedSha)}</code></dd></div>
+            <div><dt>Última versão estável</dt><dd><code>${OC.escapeHtml(lastGood)}</code></dd></div>
+            <div><dt>SHA no disco</dt><dd><code>${OC.escapeHtml(repoSha)}</code></dd></div>
+            <div><dt>Versão no health check</dt><dd><code>${OC.escapeHtml(runtime.version || "—")}</code></dd></div>
+            <div><dt>Última sincronização</dt><dd>${OC.escapeHtml(OC.formatDate(data.lastSyncAt))}</dd></div>
+          </dl>
+        </details>
+      </section>
+      <div class="drawer-detail-columns">
+        <section class="drawer-detail-card">
+          <h3>Execução do deploy</h3>
+          <dl class="drawer-detail-fields">
+            <div><dt>Início</dt><dd>${OC.escapeHtml(OC.formatDate(row.startedAt))}</dd></div>
+            <div><dt>Término</dt><dd>${OC.escapeHtml(OC.formatDate(row.finishedAt))}</dd></div>
+            <div><dt>Duração</dt><dd>${OC.escapeHtml(duration)}</dd></div>
+            <div><dt>Resultado</dt><dd>${OC.escapeHtml(resultLabel)}</dd></div>
+          </dl>
+        </section>
+        <section class="drawer-detail-card">
+          <h3>Serviços do ambiente</h3>
+          ${services || '<p class="drawer-detail-muted">Sem dados de serviços</p>'}
+          ${OC.portalNotesHtml?.(data.portalRelease, !envEnabled || busy) || ""}
+        </section>
       </div>
-      <div class="drawer-service-actions">
-        <span class="drawer-actions-label">Reiniciar serviço:</span>
-        <button type="button" class="btn btn-secondary btn-sm drawer-restart" data-service="backend" ${!envEnabled || busy ? "disabled" : ""}>Backend</button>
-        <button type="button" class="btn btn-secondary btn-sm drawer-restart" data-service="frontend" ${!envEnabled || busy ? "disabled" : ""}>Frontend</button>
-        <button type="button" class="btn btn-secondary btn-sm drawer-restart" data-service="all" ${!envEnabled || busy ? "disabled" : ""}>Todos</button>
-        ${row.environment === "DEV" ? '<button type="button" class="btn btn-secondary btn-sm" id="drawer-btn-promote-hom" ' + (promoteDisabled ? "disabled" : "") + ' title="' + (!homEnabled ? "HOM desativado" : homBusy ? "HOM em deploy" : "Promover SHA ativo de DEV para HOM") + '">Promover → HOM</button>' : ""}
-      </div>
+      <section class="drawer-detail-card">
+        <h3>Ações do ambiente</h3>
+        <div class="drawer-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="drawer-btn-redeploy" ${!envEnabled || busy ? "disabled" : ""}>Reimplantar</button>
+          <button type="button" class="btn btn-outline-danger btn-sm" id="drawer-btn-rollback" ${!canRollback || busy ? "disabled" : ""}>Rollback</button>
+          <button type="button" class="${envEnabled ? "btn btn-outline-danger btn-sm" : "btn btn-secondary btn-sm"}" id="drawer-btn-toggle-env" ${busy ? "disabled" : ""}>${envEnabled ? "Desativar" : "Ativar"}</button>
+          ${row.environment === "DEV" ? '<button type="button" class="btn btn-secondary btn-sm" id="drawer-btn-promote-hom" ' + (promoteDisabled ? "disabled" : "") + ' title="' + (!homEnabled ? "HOM desativado" : homBusy ? "HOM em deploy" : "Promover SHA ativo de DEV para HOM") + '">Promover → HOM</button>' : ""}
+        </div>
+        <p class="drawer-detail-muted">Rollback reverte o código. Migrações de banco podem exigir ação manual.</p>
+        <details class="drawer-detail-disclosure">
+          <summary>Reiniciar serviços</summary>
+          <div class="drawer-actions">
+            <button type="button" class="btn btn-secondary btn-sm drawer-restart" data-service="backend" ${!envEnabled || busy ? "disabled" : ""}>Backend</button>
+            <button type="button" class="btn btn-secondary btn-sm drawer-restart" data-service="frontend" ${!envEnabled || busy ? "disabled" : ""}>Frontend</button>
+            <button type="button" class="btn btn-secondary btn-sm drawer-restart" data-service="all" ${!envEnabled || busy ? "disabled" : ""}>Todos</button>
+          </div>
+        </details>
+      </section>
+      ${OC.supervisorControlsHtml?.(row.environment, data.blueGreen, !envEnabled || busy) || ""}
     </div>
     <div class="drawer-tab-panel ${OC.drawerActiveTab === "database" ? "is-active" : ""}" data-drawer-panel="database" ${OC.drawerActiveTab === "database" ? "" : "hidden"}>
       <div id="drawer-database"><p class="loading-inline">Carregando métricas do banco…</p></div>
