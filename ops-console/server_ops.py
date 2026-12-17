@@ -2368,7 +2368,7 @@ def load_deploy_progress(
     return payload
 
 
-RUN_LOG_NAMES = ("pipeline.log", "build.log", "validate.log", "promote.log", "rollback.log", "migrations.log",
+RUN_LOG_NAMES = ("pipeline.log", "build.log", "validate.log", "promote.log", "rollback.log", "migration-rehearsal.log", "migrations.log",
                  "bluegreen-prepare.log", "bluegreen.log", "portal-release.log")
 
 STEP_LABELS = {

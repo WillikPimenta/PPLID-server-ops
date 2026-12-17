@@ -93,6 +93,21 @@ def rotation(tmp_path, monkeypatch):
     return transaction, manager, control, configs, log, leases
 
 
+def test_restore_drained_worker_reuses_checkpoint_and_resumes_previous_version(rotation):
+    transaction, manager, _, _, log, _ = rotation
+    transaction.rotate('bbbbbbbb', 'same-run', drain_only=True)
+    saved = read_json(transaction.path)
+    assert transaction.drained_source('bbbbbbbb', 'same-run') == 'aaaaaaaa'
+    transaction.retarget_drained('bbbbbbbb', 'aaaaaaaa', 'same-run')
+    transaction.retarget_drained('bbbbbbbb', 'aaaaaaaa', 'same-run')
+    restored = read_json(transaction.path)
+    assert restored['id'] == saved['id'] and restored['snapshotBlob'] == saved['snapshotBlob']
+    result = transaction.rotate('aaaaaaaa', 'same-run')
+    assert result['phase'] == 'complete'
+    assert manager.running == {'production', 'prioridades_nh'}
+    assert log.count('start:aaaaaaaa') == 1 and 'start:bbbbbbbb' not in log
+
+
 def test_rotation_preserves_only_active_intent_and_orders_drain_before_launch(rotation):
     transaction, manager, control, configs, log, _ = rotation
     result = transaction.rotate('bbbbbbbb', 'test')

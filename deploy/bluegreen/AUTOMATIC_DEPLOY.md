@@ -90,6 +90,30 @@ Um deploy de ambiente isolado recusa bancos compartilhados com outro ambiente at
 
 ## Recuperação e evidências
 
+### Ensaio antes da manutenção
+
+Configure `blueGreen.migrations.rehearsal` no ambiente que deve executar o ensaio. O PostgreSQL de teste deve escutar em `127.0.0.1` e pertencer a um cluster separado dos ambientes ativos. Use um template sanitizado com o mesmo esquema e as mesmas migrações aplicadas que o banco alvo. Inclua registros sintéticos representativos de perfis, permissões e catálogos. Atualize o template quando o histórico do alvo mudar. O usuário do ensaio precisa de permissão para clonar o template e remover os bancos que ele próprio criar.
+
+```json
+{
+  "requireRehearsal": true,
+  "rehearsal": {
+    "port": 55467,
+    "user": "pplid_trial",
+    "template": "main_sanitized",
+    "passwordEnv": "PPLID_REHEARSAL_MAIN_PASSWORD"
+  }
+}
+```
+
+`passwordEnv` é opcional quando a instância local usa outra autenticação. Configure a variável na conta que executa o pipeline. Mantenha o cluster isolado e sem credenciais ou acesso a serviços de produção. O subprocesso valida o histórico e o plano, aplica o comando protegido em um banco temporário e descarta o clone. Falhas bloqueiam a promoção com o portal e os workers ainda em atendimento. Com `requireRehearsal: true`, configuração ausente também bloqueia. Ambientes que ainda não têm template configurado exibem a etapa como ignorada.
+
+O arquivo `migration-rehearsal.log` aparece no Console. Se houver encerramento forçado do processo, confira `migration-operations/<id>/rehearsal/clone.json` para localizar um eventual clone remanescente no cluster isolado.
+
+### Retorno da versão anterior
+
+Após falha no banco alvo, o retorno automático exige uma falha com código SQL identificável, operações de esquema nativas e atômicas no plano inteiro, o fim comprovado do migrador e duas leituras concordantes da identidade, histórico e plano. O Console mantém a tentativa como falha, restaura o web anterior e reutiliza o checkpoint do supervisor, quando houver. Falhas com aplicação parcial, operações Python/SQL arbitrárias ou evidência incompleta preservam a manutenção e o diário para recuperação.
+
 - `worker-update.json`: fase sequencial, origem/destino, autorização, serviços capturados e retomados.
 - `schema-deploy.json`: ponto exato da manutenção e atualização de esquema, sem voltar automaticamente a código antigo após mudança de banco.
 - `migration-operations/<id>/`: manifesto automático, hash das migrations, identidades do processo, contabilidade, resultado e log. Resposta perdida após commit reutiliza o recibo.

@@ -18,7 +18,7 @@ def options(config):
     return result
 
 
-def run(manager, sha, runtime, *, plan_only=False):
+def run(manager, sha, runtime, *, plan_only=False, rehearsal=None, expected_plan=None, excluded_clusters=()):
     runtime = Path(runtime)
     runtime.mkdir(parents=True, exist_ok=True)
     limits = options(manager.config)
@@ -46,6 +46,8 @@ def run(manager, sha, runtime, *, plan_only=False):
                 saved['phase'] = 'complete'
                 atomic_json(marker, saved)
                 return outcome
+            if saved.get('phase') == 'failed' and outcome.get('phase') == 'unchanged' and outcome.get('sha') == sha:
+                raise RuntimeError('Previous migration failed with an unchanged database receipt')
     spec = runtime / ('planner-spec.json' if plan_only else 'spec.json')
     (runtime / 'cancel').unlink(missing_ok=True)
     value = {'sha': sha, 'jobName': 'Local\\PPLID-migrations-' + secrets.token_hex(16),
@@ -55,18 +57,26 @@ def run(manager, sha, runtime, *, plan_only=False):
     deadline = time.monotonic() + budget
     atomic_json(marker, value)
     planned = runtime / 'plan.json'
-    binding = read_json(planned).get('databaseBinding') if not plan_only and planned.exists() else None
+    expected = expected_plan if rehearsal else read_json(planned) if not plan_only and planned.exists() else None
     atomic_json(spec, {'sha': sha, 'release': str(manager.config.release(sha)), 'runtime': str(runtime),
                        'environment': manager.config.environment, 'options': limits, 'planOnly': plan_only,
-                       'expectedDatabaseBinding': binding})
+                       'expectedDatabaseBinding': expected.get('databaseBinding') if expected and not rehearsal else None,
+                       'expectedPlan': expected, 'rehearsal': rehearsal, 'excludedClusters': list(excluded_clusters)})
 
     def bound(identity):
         value['process'] = identity
         value['phase'] = 'running'
         atomic_json(marker, value)
+    env = None
+    if rehearsal:
+        keep = {'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'PATH', 'PATHEXT', 'COMSPEC', 'OS', 'USERPROFILE'}
+        if rehearsal.get('passwordEnv'):
+            keep.add(rehearsal['passwordEnv'])
+        env = {key: value for key, value in os.environ.items() if key.upper() in keep}
+        env['PYTHONUTF8'] = '1'
     process = processes.launch([str(manager.config.release(sha) / 'backend/.venv/Scripts/python.exe'),
         str(Path(__file__).with_name('automatic_migrations.py')), str(spec)], runtime / 'migrations.log',
-        job_name=value['jobName'], bound=bound, accounting_path=Path(value['accountingFile']))
+        job_name=value['jobName'], bound=bound, accounting_path=Path(value['accountingFile']), env=env)
     while process.poll() is None and time.monotonic() < deadline:
         time.sleep(.1)
     if process.poll() is None:

@@ -55,6 +55,7 @@
     { id: "deps", label: "Instalacao de dependencias", stepIds: ["deps_backend"], logFile: "build.log" },
     { id: "build", label: "Build", stepIds: ["build_backend", "build_frontend"], logFile: "build.log" },
     { id: "validate", label: "Validacoes", stepIds: ["validate"], logFile: "validate.log" },
+    { id: "rehearsal", label: "Validação das migrações", stepIds: ["migration_rehearsal"], logFile: "migration-rehearsal.log", unfiltered: true },
     { id: "schema", label: "Banco e manutenção", stepIds: ["schema_migrations"], logFile: "migrations.log", unfiltered: true },
     {
       id: "publish",
@@ -645,7 +646,7 @@
   OC.collectParsedLogs = function collectParsedLogs(runData, logKey) {
     const logs = runData?.logs || {};
     if (logKey && logs[logKey]?.parsed) return logs[logKey].parsed;
-    const order = ["pipeline.log", "build.log", "validate.log", "promote.log", "rollback.log", "migrations.log", "bluegreen-prepare.log", "bluegreen.log"];
+    const order = ["pipeline.log", "build.log", "validate.log", "promote.log", "rollback.log", "migration-rehearsal.log", "migrations.log", "bluegreen-prepare.log", "bluegreen.log"];
     const all = [];
     order.forEach((name) => {
       (logs[name]?.parsed || []).forEach((line) => all.push(line));

@@ -15,11 +15,20 @@ from deploy.bluegreen import migration_process
 
 @pytest.fixture(scope='module')
 def postgres(tmp_path_factory):
+    yield from start_postgres(tmp_path_factory, 'postgres-exclusive')
+
+
+@pytest.fixture(scope='module')
+def rehearsal_postgres(tmp_path_factory):
+    yield from start_postgres(tmp_path_factory, 'postgres-rehearsal')
+
+
+def start_postgres(tmp_path_factory, name):
     pg = Path('C:/Program Files/PostgreSQL/14/bin')
     if not (pg / 'initdb.exe').is_file():
         pytest.skip('Local PostgreSQL 14 binaries are required')
     psycopg = pytest.importorskip('psycopg')
-    root = tmp_path_factory.mktemp('postgres-exclusive')
+    root = tmp_path_factory.mktemp(name)
     with socket.socket() as stream:
         stream.bind(('127.0.0.1', 0))
         port = stream.getsockname()[1]
@@ -71,6 +80,11 @@ def release(tmp_path, postgres):
         "from django.db import migrations,models\nclass Migration(migrations.Migration):\n"
         "    initial=True\n    dependencies=[]\n    operations=[migrations.CreateModel(name='Item',fields=[('id',models.AutoField(primary_key=True,serialize=False))])]\n")
     venv.EnvBuilder(with_pip=False, system_site_packages=True).create(backend / '.venv')
+    # The rehearsal child intentionally discards ambient PYTHONPATH. Install
+    # references to the test dependencies in this synthetic release's venv.
+    site_packages = backend / '.venv/Lib/site-packages'
+    libraries = [entry for entry in sys.path if Path(entry).name == 'site-packages']
+    (site_packages / 'rehearsal-test-dependencies.pth').write_text('\n'.join(libraries), encoding='utf-8')
     manager = SimpleNamespace(config=SimpleNamespace(bg={'migrations': {'advisorySeconds': 1}},
         release=lambda sha: target, environment='DEV'))
     yield manager, tmp_path / 'runtime', dsn, migrations
@@ -102,6 +116,43 @@ def test_database_binding_mismatch_refuses_ddl(release):
         migration_process.run(manager, '6' * 8, runtime)
     with psycopg.connect(**dsn) as db:
         assert db.execute("SELECT to_regclass('public.lab_item')").fetchone()[0] is None
+
+
+def test_rehearsal_uses_a_separate_clone_and_keeps_both_sources_unchanged(release, rehearsal_postgres):
+    import psycopg
+    from deploy.bluegreen.store import read_json
+
+    manager, runtime, dsn, _ = release
+    sha = 'a' * 8
+    plan = migration_process.run(manager, sha, runtime, plan_only=True)
+    with psycopg.connect(**rehearsal_postgres, autocommit=True) as admin:
+        admin.execute('CREATE DATABASE sanitized')
+    settings = {'port': rehearsal_postgres['port'], 'user': rehearsal_postgres['user'], 'template': 'sanitized'}
+    trial = runtime / 'rehearsal'
+    outcome = migration_process.run(manager, sha, trial, rehearsal=settings, expected_plan=plan,
+                                    excluded_clusters=[plan['clusterIdentity']])
+    assert outcome['phase'] == 'complete' and outcome['plan'] == plan
+    clone = read_json(trial / 'clone.json')
+    assert clone['phase'] == 'removed'
+    with psycopg.connect(**rehearsal_postgres) as db:
+        assert db.execute('SELECT 1 FROM pg_database WHERE datname=%s', [clone['database']]).fetchone() is None
+    for source in (dsn, {**rehearsal_postgres, 'dbname': 'sanitized'}):
+        with psycopg.connect(**source) as db:
+            assert db.execute("SELECT to_regclass('lab_item')").fetchone()[0] is None
+
+    with pytest.raises(RuntimeError, match='Automatic migration failed'):
+        migration_process.run(manager, sha, runtime / 'wrong-source', rehearsal={**settings, 'port': dsn['port']},
+                              expected_plan=plan, excluded_clusters=[plan['clusterIdentity']])
+    assert 'separate PostgreSQL cluster' in (runtime / 'wrong-source/migrations.log').read_text(encoding='utf-8')
+
+    with psycopg.connect(**{**rehearsal_postgres, 'dbname': 'sanitized'}, autocommit=True) as db:
+        db.execute('CREATE TABLE django_migrations (id serial PRIMARY KEY, app varchar(255), name varchar(255), applied timestamptz)')
+        db.execute("INSERT INTO django_migrations(app, name, applied) VALUES ('lab', '0001_initial', now())")
+    with pytest.raises(RuntimeError, match='Automatic migration failed'):
+        migration_process.run(manager, sha, runtime / 'stale-template', rehearsal=settings, expected_plan=plan,
+                              excluded_clusters=[plan['clusterIdentity']])
+    assert read_json(runtime / 'stale-template/clone.json')['phase'] == 'removed'
+    assert 'template migration history differs' in (runtime / 'stale-template/migrations.log').read_text(encoding='utf-8')
 
 
 def test_other_migrator_holds_advisory_lock_then_retry_succeeds(release):
@@ -196,6 +247,33 @@ def test_sql_lock_failure_is_bounded_and_recoverable(release):
     assert migration_process.run(manager, 'd' * 8, runtime)['phase'] == 'complete'
     with psycopg.connect(**dsn) as db:
         assert db.execute('SELECT value FROM lab_item').fetchall() == []
+
+
+def test_planned_transactional_failure_records_unchanged_database(release):
+    import psycopg
+    from deploy.bluegreen.store import read_json
+
+    manager, runtime, dsn, migrations = release
+    migration_process.run(manager, 'a' * 8, runtime)
+    with psycopg.connect(**dsn) as db:
+        db.execute('INSERT INTO lab_item DEFAULT VALUES')
+    (migrations / '0002_field.py').write_text(
+        "from django.db import migrations,models\nclass Migration(migrations.Migration):\n"
+        "    dependencies=[('lab','0001_initial')]\n"
+        "    operations=[migrations.AddField('item','required',models.IntegerField())]\n")
+    (manager.config.release('a' * 8) / 'backend/lab/models.py').write_text(
+        "from django.db import models\nclass Item(models.Model):\n    id=models.AutoField(primary_key=True,serialize=False)\n"
+        "    required=models.IntegerField()\n")
+    attempt = runtime / 'new'
+    plan = migration_process.run(manager, 'b' * 8, attempt, plan_only=True)
+    with pytest.raises(RuntimeError, match='Automatic migration failed'):
+        migration_process.run(manager, 'b' * 8, attempt)
+    result = read_json(attempt / 'migration.json')
+    assert result['phase'] == 'unchanged' and result['database']['appliedHistory'] == plan['appliedHistory']
+    with pytest.raises(RuntimeError, match='unchanged database receipt'):
+        migration_process.run(manager, 'b' * 8, attempt)
+    with psycopg.connect(**dsn) as db:
+        assert db.execute('SELECT * FROM lab_item').fetchall() == [(1,)]
 
 
 def test_real_application_queue_probes_with_postgresql(postgres, tmp_path):

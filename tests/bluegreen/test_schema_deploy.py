@@ -1,10 +1,11 @@
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import pytest
 
 from deploy.bluegreen import schema_deploy
-from deploy.bluegreen.store import read_json
+from deploy.bluegreen.store import atomic_json, read_json
 from deploy.bluegreen import processes
 from deploy.bluegreen.worker_update import WorkerUpdate
 
@@ -60,6 +61,75 @@ def test_already_target_web_with_no_pending_schema_preserves_slot_and_proxy(labo
     assert after['slots'] == before['slots']
     assert after['proxy'] == before['proxy']
     assert not (config.directory / 'schema-deploy.json').exists()
+
+
+def test_failed_rehearsal_leaves_old_web_and_workers_untouched(laboratory, make_release, monkeypatch):
+    config, manager, _ = laboratory
+    old, new = make_release(config, 'a'), make_release(config, 'b')
+    manager.prepare(old)
+    manager.activate()
+    before = manager.read()
+    config.bg['migrations'] = {'rehearsal': {'port': 55467, 'user': 'trial', 'template': 'sanitized'}}
+    plan = {'migrations': [{'name': 'lab.schema'}], 'clusterIdentity': 'source', 'appliedHistory': 'history'}
+
+    def migrate(_manager, _sha, runtime, *, plan_only=False, rehearsal=None, **kwargs):
+        if plan_only:
+            return plan
+        assert rehearsal and kwargs['expected_plan'] == plan
+        with fetch(config) as response:
+            assert response.status == 200
+        runtime.mkdir(parents=True)
+        (runtime / 'migrations.log').write_text('simulated rehearsal SQL error', encoding='utf-8')
+        raise RuntimeError('simulated rehearsal SQL error')
+
+    monkeypatch.setattr(schema_deploy, 'run', migrate)
+    monkeypatch.setattr(WorkerUpdate, 'rotate', lambda *a, **k: pytest.fail('workers drained before rehearsal passed'))
+    with pytest.raises(RuntimeError, match='falhou antes da manutenção'):
+        manager.promote(new, 'rehearsal-failed')
+    assert manager.read() == before
+    assert not (config.directory / 'schema-deploy.json').exists()
+    logs = config.root / 'logs/runs/rehearsal-failed'
+    assert 'rehearsal SQL error' in (logs / 'migration-rehearsal.log').read_text(encoding='utf-8')
+    assert {row['id']: row['status'] for row in read_json(logs / 'steps.json')}['migration_rehearsal'] == 'error'
+
+
+@pytest.mark.parametrize('verified', [True, False])
+def test_schema_failure_restores_previous_web_only_if_plan_and_history_match(laboratory, make_release, monkeypatch, verified):
+    config, manager, _ = laboratory
+    old, new = make_release(config, 'a'), make_release(config, 'b')
+    manager.prepare(old)
+    manager.activate()
+    database = {'databaseIdentity': 'identity', 'databaseBinding': 'binding',
+                'clusterIdentity': 'cluster', 'appliedHistory': 'history'}
+    migrations = [{'name': 'lab.add_field', 'sha256': 'hash', 'retrySafe': True}]
+    plan = {'sha': new, 'migrations': migrations, **database}
+
+    def migrate(_manager, _sha, runtime, *, plan_only=False):
+        if plan_only:
+            if runtime.name == 'rollback-check' and not verified:
+                return {**plan, 'appliedHistory': 'changed'}
+            return plan
+        runtime = Path(runtime)
+        runtime.mkdir(parents=True, exist_ok=True)
+        atomic_json(runtime / 'migration.json', {'phase': 'unchanged', 'sha': new, 'database': database,
+                                                  'remaining': migrations})
+        atomic_json(runtime / 'process.json', {'phase': 'failed', 'sha': new})
+        raise RuntimeError('simulated production migration failure')
+
+    monkeypatch.setattr(schema_deploy, 'run', migrate)
+    with pytest.raises(RuntimeError, match='previous release' if verified else 'simulated production'):
+        manager.promote(new, 'rollback-proof')
+    state = manager.read()
+    journal = read_json(config.directory / 'schema-deploy.json')
+    if verified:
+        assert state['slots'][state['active']]['sha'] == old
+        assert journal['phase'] == 'complete' and journal['rollback']['webSha'] == old
+        assert state['phase'] == 'idle' and 'maintenance' not in state
+        with fetch(config) as response:
+            assert response.status == 200
+    else:
+        assert state['phase'] == 'recovery-required' and state['maintenance']
+        assert journal['phase'] == 'migrating' and 'rollback' not in journal
 
 
 def test_schema_deploy_publishes_when_worker_resume_is_blocked(laboratory, make_release, monkeypatch):

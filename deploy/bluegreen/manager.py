@@ -566,15 +566,17 @@ class Manager:
         state = self.read()
         from .schema_deploy import SchemaDeploy
         schema = SchemaDeploy(self)
+        transaction = {}
         if schema.path.exists():
             transaction = read_json(schema.path)
             if transaction.get('phase') != 'complete':
-                return self.publish_portal_notes(schema.resume(state, transaction))
+                return self.publish_portal_notes(schema.resume(state, transaction, recovery=True))
         update_path = self.config.directory / 'worker-update.json'
         if update_path.exists() and state.get('phase') in ('idle', 'failed') and not state.get('intent'):
             update = read_json(update_path)
             active = state.get('slots', {}).get(state.get('active'), {})
             if (update.get('mode') == 'sequential' and update.get('phase') != 'complete'
+                    and not update.get('restoredFromTarget')
                     and active.get('sha') != update.get('toSha')):
                 return self.promote(update['toSha'], update.get('runId', ''))
         # Identity writes may be lost for a candidate referenced only by an
@@ -645,9 +647,14 @@ class Manager:
             update = read_json(update_path)
             if update.get('phase') != 'complete':
                 current_sha = state['slots'].get(state.get('active'), {}).get('sha')
-                if current_sha != update.get('toSha'):
+                rollback = transaction.get('rollback') or {}
+                restoring_workers = (transaction.get('phase') == 'complete' and rollback.get('webSha') == current_sha
+                                     and rollback.get('workerSha') == update.get('toSha')
+                                     and transaction.get('runId') == update.get('runId')
+                                     and transaction.get('sha') == update.get('restoredFromTarget'))
+                if current_sha != update.get('toSha') and not restoring_workers:
                     raise RuntimeError('Recovered web version differs from unfinished worker update; preserve generations and diagnose compatibility')
-                return self.publish_portal_notes(self.update_workers(state, current_sha, update.get('runId', '')))
+                return self.publish_portal_notes(self.update_workers(state, update['toSha'], update.get('runId', '')))
         return state
 
     def sync_legacy(self, state):
@@ -707,7 +714,8 @@ class Manager:
             if schema.get('phase') != 'complete':
                 update_path = self.config.directory / 'worker-update.json'
                 update = read_json(update_path) if update_path.exists() else {}
-                if (schema.get('phase') != 'web-ready' or schema.get('sha') != sha
+                expected_sha = schema['rollback'].get('workerSha') if schema.get('rollback') else schema.get('sha')
+                if (schema.get('phase') != 'web-ready' or expected_sha != sha
                         or not update_id or update.get('id') != update_id):
                     raise RuntimeError('Schema transaction owns supervisor startup; run recovery')
         if self.config.bg.get("workersOwnershipConfirmed") is not True:

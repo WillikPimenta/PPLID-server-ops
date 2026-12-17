@@ -302,6 +302,26 @@ class WorkerUpdate:
             record_step(self.config, value.get('runId'), 'supervisor_update', 'error', value['lastError'])
             raise RuntimeError('Portal remains available; background update blocked: ' + str(error)) from error
 
+    def drained_source(self, target, run_id):
+        value = read_json(self.path) if self.path.exists() else {}
+        if not value or value.get('phase') == 'complete':
+            return None  # No worker generation was drained by this attempt.
+        if (value.get('toSha') != target or value.get('runId') != run_id or value.get('mode') != 'sequential'
+                or value.get('phase') != 'stopped' or value.get('step') != 'stopped'
+                or not value.get('checkpointVerified') or value.get('targetInstanceId') or value.get('operatorCancelled')):
+            raise RuntimeError('Worker checkpoint cannot be reused to restore the previous release')
+        return value['fromSha']
+
+    def retarget_drained(self, failed_target, previous, run_id):
+        value = read_json(self.path)
+        if (value.get('runId') == run_id and value.get('restoredFromTarget') == failed_target
+                and value.get('toSha') == previous):
+            return  # A retry uses the same checkpoint and command identity.
+        if self.drained_source(failed_target, run_id) != previous:
+            raise RuntimeError('Previous worker release changed after the migration failed')
+        value.update(toSha=previous, restoredFromTarget=failed_target)
+        self.save(value)
+
     def advance_once(self, sha, run_id=''):
         return self.rotate(sha, run_id, once=True)
 
