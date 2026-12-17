@@ -3027,8 +3027,10 @@ def _git_in_repo(repo_dir: Path, args: list[str], *, timeout: int = 15) -> str |
     return None
 
 
-_GIT_WORKTREE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_GIT_WORKTREE_CACHE: dict[tuple[Path, str, Path | None], tuple[float, dict[str, Any]]] = {}
 _GIT_WORKTREE_CACHE_TTL_SEC = 30
+_GIT_WORKTREE_REFRESHING: set[tuple[Path, str, Path | None]] = set()
+_GIT_WORKTREE_LOCK = threading.Lock()
 _GIT_WORKTREE_LOCATION_LABELS = {
     "mirror": "mirror Git",
     "release": "release ativa",
@@ -3070,13 +3072,31 @@ def read_env_git_worktree_status(
     *,
     repo_dir: Path | None = None,
     use_cache: bool = True,
+    snapshot_only: bool = False,
 ) -> dict[str, Any]:
-    cache_key = env_name
-    now = time.time()
-    if use_cache:
-        cached = _GIT_WORKTREE_CACHE.get(cache_key)
-        if cached and (now - cached[0]) < _GIT_WORKTREE_CACHE_TTL_SEC:
+    cache_key = (base_dir, env_name, repo_dir)
+    now = time.monotonic()
+    with _GIT_WORKTREE_LOCK:
+        cached = _GIT_WORKTREE_CACHE.get(cache_key) if use_cache else None
+        if cached and now - cached[0] < _GIT_WORKTREE_CACHE_TTL_SEC:
             return cached[1]
+        if snapshot_only:
+            if cache_key not in _GIT_WORKTREE_REFRESHING:
+                _GIT_WORKTREE_REFRESHING.add(cache_key)
+
+                def refresh() -> None:
+                    try:
+                        read_env_git_worktree_status(base_dir, env_name, repo_dir=repo_dir, use_cache=False)
+                    finally:
+                        with _GIT_WORKTREE_LOCK:
+                            _GIT_WORKTREE_REFRESHING.discard(cache_key)
+
+                worker = threading.Thread(target=refresh, name=f"git-worktree-{env_name}", daemon=True)
+                try:
+                    worker.start()
+                except RuntimeError:
+                    _GIT_WORKTREE_REFRESHING.discard(cache_key)
+            return cached[1] if cached else {}
 
     locations: list[dict[str, Any]] = []
     candidates: list[tuple[str, Path | None]] = [
@@ -3127,7 +3147,10 @@ def read_env_git_worktree_status(
         "reason": reason,
         "checkedAt": datetime.now(timezone.utc).isoformat(),
     }
-    _GIT_WORKTREE_CACHE[cache_key] = (now, payload)
+    with _GIT_WORKTREE_LOCK:
+        current = _GIT_WORKTREE_CACHE.get(cache_key)
+        if current is None or current[0] <= now:
+            _GIT_WORKTREE_CACHE[cache_key] = (now, payload)
     return payload
 
 

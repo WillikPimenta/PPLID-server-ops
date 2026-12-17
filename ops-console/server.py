@@ -962,6 +962,7 @@ def build_overview(config: dict[str, Any], *, lite: bool = False) -> dict[str, A
             base_dir,
             env_name,
             repo_dir=repo_dir,
+            snapshot_only=lite,
         )
 
         if lite:

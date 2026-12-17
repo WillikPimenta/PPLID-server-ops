@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import server_ops as so
@@ -68,6 +70,40 @@ def test_read_env_git_worktree_status_dirty_release_does_not_block(tmp_path: Pat
     assert status["dirty"] is False
     assert status["reason"] == ""
     assert status["nonBlockingDirtyLocations"][0]["id"] == "release"
+
+
+def test_overview_worktree_snapshot_refreshes_without_waiting_for_git(tmp_path, monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def slow_status(path):
+        calls.append(path)
+        started.set()
+        assert release.wait(timeout=5)
+        return {"supported": True, "dirty": True}
+
+    monkeypatch.setattr(so, "_git_worktree_status", slow_status)
+    key = (tmp_path, "MAIN", None)
+    try:
+        assert so.read_env_git_worktree_status(tmp_path, "MAIN", snapshot_only=True) == {}
+        assert started.wait(timeout=2)
+        assert so.read_env_git_worktree_status(tmp_path, "MAIN", snapshot_only=True) == {}
+        assert len(calls) == 1
+    finally:
+        release.set()
+
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        result = so.read_env_git_worktree_status(tmp_path, "MAIN", snapshot_only=True)
+        if result.get("dirty"):
+            break
+        time.sleep(0.01)
+    assert result.get("dirty") is True
+    assert result["locations"][0]["id"] == "mirror"
+    assert len(calls) == 1
+    with so._GIT_WORKTREE_LOCK:
+        assert key in so._GIT_WORKTREE_CACHE
 
 
 def test_action_redeploy_blocks_when_worktree_dirty(tmp_path: Path, monkeypatch):
