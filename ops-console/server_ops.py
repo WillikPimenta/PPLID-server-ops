@@ -45,7 +45,8 @@ def bluegreen_status(config: dict[str, Any], env_name: str) -> dict[str, Any] | 
                 "activeSha": slots.get(state.get("active"), {}).get("sha"),
                 "candidateSha": slots.get(state.get("candidate"), {}).get("sha"),
                 "switchedAt": state.get("switchedAt"), "lastError": state.get("lastError"),
-                "updatedAt": state.get("updatedAt"), "proxyConfigured": bool(state.get("proxy"))}
+                "updatedAt": state.get("updatedAt"), "proxyConfigured": bool(state.get("proxy")),
+                "backgroundUpdateBlocked": bool(state.get("backgroundUpdateError"))}
         # Publish an explicit allowlist: journals may contain protected robot
         # configuration, control tokens and absolute paths.
         for filename, field, allowed in (

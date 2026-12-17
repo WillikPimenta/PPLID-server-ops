@@ -6,6 +6,7 @@ import pytest
 from deploy.bluegreen import schema_deploy
 from deploy.bluegreen.store import read_json
 from deploy.bluegreen import processes
+from deploy.bluegreen.worker_update import WorkerUpdate
 
 
 def fetch(config):
@@ -59,6 +60,36 @@ def test_already_target_web_with_no_pending_schema_preserves_slot_and_proxy(labo
     assert after['slots'] == before['slots']
     assert after['proxy'] == before['proxy']
     assert not (config.directory / 'schema-deploy.json').exists()
+
+
+def test_schema_deploy_publishes_when_worker_resume_is_blocked(laboratory, make_release, monkeypatch):
+    config, manager, _ = laboratory
+    old, new = make_release(config, 'a'), make_release(config, 'b')
+    manager.prepare(old)
+    manager.activate()
+    monkeypatch.setattr(schema_deploy, 'run', lambda *args, **kwargs:
+                        {'migrations': [{'name': 'lab.schema'}]} if kwargs.get('plan_only') else {'phase': 'complete'})
+    resume_blocked = True
+
+    def rotate(updater, sha, run_id, *, drain_only=False, **kwargs):
+        if not drain_only and resume_blocked:
+            updater.save({'toSha': sha, 'runId': run_id}, 'blocked')
+            raise RuntimeError('Robot configuration changed during update')
+        if not drain_only:
+            updater.save({'toSha': sha, 'runId': run_id}, 'complete')
+        return {'phase': 'complete'}
+
+    monkeypatch.setattr(WorkerUpdate, 'rotate', rotate)
+    state = manager.promote(new, 'worker-blocked')
+    assert state['phase'] == 'idle' and 'maintenance' not in state
+    assert state['slots'][state['active']]['sha'] == new
+    assert state['backgroundUpdateError']
+    assert read_json(config.directory / 'schema-deploy.json')['phase'] == 'complete'
+    assert read_json(config.directory / 'worker-update.json')['phase'] == 'blocked'
+    steps = read_json(config.root / 'logs/runs/worker-blocked/steps.json')
+    assert next(row for row in steps if row['id'] == 'supervisor_update')['status'] == 'warning'
+    resume_blocked = False
+    assert 'backgroundUpdateError' not in manager.recover()
 
 
 def test_publication_health_failure_restores_maintenance_and_reuses_target(laboratory, make_release, monkeypatch):

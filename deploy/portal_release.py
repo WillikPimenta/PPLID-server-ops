@@ -19,7 +19,9 @@ PENDING = 'deploy concluído, notas pendentes'
 
 def manifest_version(release, sha_full):
     release = Path(release)
-    manifest = release / 'frontend/dist/portal-updates.json'
+    manifest = release / 'backend/private_portal_releases/prepared/portal-updates.json'
+    if not manifest.is_file():
+        manifest = release / 'frontend/dist/portal-updates.json'
     if manifest.stat().st_size > 5_000_000:
         raise ValueError('Manifesto maior que 5 MB')
     value = read_json(manifest)

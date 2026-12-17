@@ -474,12 +474,16 @@ class Manager:
             state['workerUpdate'] = updater.rotate(sha, run_id,
                 interrupt=getattr(self.config, 'interrupt_after_timeout', False))
             state.pop('backgroundUpdateError', None)
-        except Exception as error:
-            state['backgroundUpdateError'] = str(error)
-            if updater.path.exists():
+        except Exception:
+            warning = 'Atualização do supervisor bloqueada. Consulte os detalhes dos workers.'
+            state['backgroundUpdateError'] = warning
+            try:
                 state['workerUpdate'] = summary(read_json(updater.path))
-            self.save(state)
-            raise
+            except (OSError, ValueError, AttributeError):
+                state['workerUpdate'] = {'phase': 'unavailable', 'toSha': sha}
+            from .progress import step
+            step(self.config, run_id, 'supervisor_update', 'warning', warning)
+            print(warning)
         self.save(state)
         return state
 

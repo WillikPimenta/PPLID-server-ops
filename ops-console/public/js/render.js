@@ -239,6 +239,7 @@
       data.deployState?.status || "",
       data.deployState?.runId || "",
       data.blueGreen?.phase || "",
+      data.blueGreen?.backgroundUpdateBlocked ? "1" : "0",
       data.deployProgress?.currentStep?.label || "",
       data.deployProgress?.currentStep?.status || "",
       data.runtime?.reachable ? "1" : "0",
@@ -313,6 +314,12 @@
           ${blockedDeployBannerHtml(name, data)}
           ${localChangesBannerHtml(name, data)}
           ${deployingBannerHtml(name, data)}
+          ${data.blueGreen?.backgroundUpdateBlocked ? `
+            <div class="env-deploy-banner env-blocked-banner" role="status">
+              <strong>Atualização do supervisor bloqueada</strong>
+              <p>Consulte os detalhes dos workers para retomar a atualização.</p>
+              <button type="button" class="btn btn-primary btn-sm" data-open-deploy-drawer="${OC.escapeHtml(name)}">Ver detalhes do deploy</button>
+            </div>` : ""}
           ${envReleaseSummaryHtml(data)}
           <section class="summary-card-services">
             <div class="summary-section-heading">
